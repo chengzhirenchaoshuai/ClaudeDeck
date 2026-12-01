@@ -11,9 +11,10 @@ import { bridge } from '../../lib/tauri-bridge';
 import { rehypeKatexFix } from '../../lib/rehype-katex-fix';
 import remarkCjkAutolink from '../../lib/remark-cjk-autolink';
 import { isLocalSessionFile, toSessionFilePath } from '../../lib/remote';
-import { KNOWN_FILE_EXTENSIONS, isBareFileMissing, parseInlineDirPath, parseInlineFilePath, resolveSessionPath } from '../../lib/file-path-link';
+import { KNOWN_FILE_EXTENSIONS, isBareFileMissing, parseInlineDirPath, parseInlineFilePath, parsePathListBlock, resolveSessionPath, type PathListLine } from '../../lib/file-path-link';
 import { InlineDirChip } from './InlineDirChip';
 import { handleFileLinkContextMenu } from './FileLinkMenu';
+import { showToast } from './Toast';
 import { useT } from '../../lib/i18n';
 
 /* ================================================================
@@ -503,6 +504,71 @@ function InlineFileChip({ path, line, base, copyText }: { path: string; line?: n
   );
 }
 
+/** 不算「标了语言」的代码块语言名：没写语言或写的是纯文本 */
+const PLAIN_LANGS = new Set(['', 'text', 'txt', 'plain', 'plaintext']);
+
+type PathListItem = PathListLine & { resolved: string };
+
+/**
+ * 代码块是不是本机的纯路径清单：没标语言（或标的纯文本），每行都是本机绝对路径。
+ * 是则返回各行（含解析后的路径），否则 null。远程会话里的路径不处理。
+ */
+function toPathList(codeText: string, lang: string, base: string): PathListItem[] | null {
+  if (!PLAIN_LANGS.has(lang)) return null;
+  const parsed = parsePathListBlock(codeText);
+  if (!parsed) return null;
+  const lines = parsed.map((l) => ({ ...l, resolved: resolveSessionPath(l.path, base) }));
+  return lines.every((l) => isLocalSessionFile(l.resolved)) ? lines : null;
+}
+
+/**
+ * 纯路径清单的代码块：文字和整块复制照旧，
+ * 每行悬停时行尾出现预览 / 打开按钮，右键弹出文件链接菜单（复制路径、另存为等）。
+ */
+function PathListBlock({ codeText, lines }: { codeText: string; lines: PathListItem[] }) {
+  const t = useT();
+
+  const open = (e: React.MouseEvent, l: PathListItem) => {
+    e.stopPropagation();
+    if (l.kind === 'dir') {
+      bridge.openDirectory(l.resolved).catch((err) => showToast(String(err), 'error'));
+    } else if ((e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally) {
+      bridge.openWithDefaultApp(l.resolved);
+    } else {
+      useFileStore.getState().selectFile(l.resolved);
+    }
+  };
+
+  return (
+    <div className="relative group my-3">
+      <CopyButton text={codeText} />
+      <pre className="bg-bg-secondary rounded-xl p-4 border border-border-subtle overflow-x-auto">
+        <code>
+          {lines.map((l, i) => (
+            <div
+              key={i}
+              className="group/line flex items-center gap-2 -mx-1.5 px-1.5 rounded
+                hover:bg-accent/10 transition-colors duration-150"
+              onContextMenu={(e) => handleFileLinkContextMenu(e, l.resolved, l.kind === 'dir')}
+              title={`${l.path}\n${t('md.pathLineHint')}`}
+            >
+              <span className="whitespace-pre">{l.path}</span>
+              <button
+                onClick={(e) => open(e, l)}
+                className="flex-shrink-0 px-1.5 rounded text-[10px] font-sans leading-5
+                  text-accent bg-accent/10 border border-accent/25 cursor-pointer select-none
+                  opacity-0 group-hover/line:opacity-100 hover:bg-accent/20 transition-opacity"
+              >
+                {l.kind === 'dir' ? t('files.openInFileManager') : t('files.preview')}
+              </button>
+            </div>
+          ))}
+        </code>
+      </pre>
+    </div>
+  );
+}
+
 export const MarkdownRenderer = memo(function MarkdownRenderer({ content, className, basePath }: Props) {
   const t = useT();
   const workingDirectory = useSettingsStore((s) => s.workingDirectory);
@@ -675,6 +741,11 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, classN
     },
     pre: ({ children }: { children?: ReactNode }) => {
       const codeText = extractText(children);
+      // 纯路径清单：每行可预览 / 打开、右键有菜单
+      const codeClass: string = (React.isValidElement(children) && (children.props as { className?: string }).className) || '';
+      const lang = codeClass.match(/language-([\w+-]+)/)?.[1]?.toLowerCase() ?? '';
+      const pathList = toPathList(codeText, lang, resolveBase);
+      if (pathList) return <PathListBlock codeText={codeText} lines={pathList} />;
       return (
         <div className="relative group my-3">
           <CopyButton text={codeText} />

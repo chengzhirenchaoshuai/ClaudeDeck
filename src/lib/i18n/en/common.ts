@@ -34,6 +34,7 @@ export default {
   'md.footnoteBack': 'Back to content',
   'md.fileNotInProject': 'Only a file name was given, so it can\'t be located and opened',
   'md.openDirectory': 'Click to open in Explorer',
+  'md.pathLineHint': 'Right-click for more actions',
   'window.minimize': 'Minimize',
   'window.maximize': 'Maximize',
   'window.restore': 'Restore Down',

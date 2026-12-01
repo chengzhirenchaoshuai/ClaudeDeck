@@ -76,6 +76,7 @@ export default {
   'files.search': 'Search files...',
   'files.revealInFinder': 'Reveal in {fileManagerEn}',
   'files.openDefault': 'Open with Default App',
+  'files.openInFileManager': 'Open in {fileManagerEn}',
   'files.openVscodeShort': 'Open in VS Code',
   'files.revealInTree': 'Reveal in File Tree',
   'files.pathCopied': 'Path copied',

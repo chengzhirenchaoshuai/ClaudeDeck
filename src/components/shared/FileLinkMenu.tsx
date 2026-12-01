@@ -20,6 +20,8 @@ interface MenuState {
   y: number;
   /** 已解析的路径：本机绝对路径，或远程的 ssh://主机/... */
   path: string;
+  /** 是目录：菜单只给复制路径和在资源管理器中打开 */
+  dir?: boolean;
 }
 
 const useFileLinkMenuStore = create<{ menu: MenuState | null; set: (m: MenuState | null) => void }>((set) => ({
@@ -31,14 +33,14 @@ const useFileLinkMenuStore = create<{ menu: MenuState | null; set: (m: MenuState
  * 文件链接的 onContextMenu 处理：Ctrl+右键保持原行为（本机文件在资源管理器中定位），
  * 普通右键弹出菜单。
  */
-export function handleFileLinkContextMenu(e: React.MouseEvent, path: string) {
+export function handleFileLinkContextMenu(e: React.MouseEvent, path: string, dir = false) {
   e.preventDefault();
   e.stopPropagation();
   if ((e.ctrlKey || e.metaKey) && isLocalSessionFile(path)) {
     bridge.revealInFinder(path).catch((err) => showToast(String(err), 'error'));
     return;
   }
-  useFileLinkMenuStore.getState().set({ x: e.clientX, y: e.clientY, path });
+  useFileLinkMenuStore.getState().set({ x: e.clientX, y: e.clientY, path, dir });
 }
 
 type Item = { label: string; icon: React.ReactNode; action: () => void } | 'separator';
@@ -83,18 +85,27 @@ export function FileLinkMenuHost() {
   const local = isLocalSessionFile(path);
   const run = (fn: () => unknown) => () => { close(); void fn(); };
 
-  const items: Item[] = [
+  const copyPath: Item = {
+    label: t('files.copyPath'),
+    icon: <svg {...ICON}><path d="M5 2H2v12h8v-3" /><path d="M6 6h8v8H6V6z" /></svg>,
+    action: run(() => navigator.clipboard.writeText(remoteNativePath(path))
+      .then(() => showToast(t('files.pathCopied'), 'success'))),
+  };
+
+  const items: Item[] = menu.dir ? [
+    {
+      label: t('files.openInFileManager'),
+      icon: <svg {...ICON}><path d="M2 4h4l2 2h6v7H2V4z" /></svg>,
+      action: run(() => bridge.openDirectory(path).catch((err) => showToast(String(err), 'error'))),
+    },
+    copyPath,
+  ] : [
     {
       label: t('files.preview'),
       icon: <svg {...ICON}><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" /><circle cx="8" cy="8" r="2" /></svg>,
       action: run(() => useFileStore.getState().selectFile(path)),
     },
-    {
-      label: t('files.copyPath'),
-      icon: <svg {...ICON}><path d="M5 2H2v12h8v-3" /><path d="M6 6h8v8H6V6z" /></svg>,
-      action: run(() => navigator.clipboard.writeText(remoteNativePath(path))
-        .then(() => showToast(t('files.pathCopied'), 'success'))),
-    },
+    copyPath,
     {
       label: local ? t('files.saveAs') : t('files.downloadTo'),
       icon: <svg {...ICON}><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5" /><path d="M2.5 11v1.5A1.5 1.5 0 004 14h8a1.5 1.5 0 001.5-1.5V11" /></svg>,

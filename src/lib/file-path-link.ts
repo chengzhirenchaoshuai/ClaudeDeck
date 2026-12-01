@@ -124,3 +124,36 @@ export function isBareFileMissing(
   const name = path.toLowerCase();
   return !tree.nodes.some((n) => !n.is_dir && n.name.toLowerCase() === name);
 }
+
+export interface PathListLine {
+  /** 原样的路径（不含行号） */
+  path: string;
+  /** 文件还是目录 */
+  kind: 'file' | 'dir';
+}
+
+/** 纯路径代码块最多认多少行，太长的多半不是交付清单 */
+const PATH_LIST_MAX_LINES = 50;
+
+/**
+ * 判断代码块是不是「纯路径清单」：每个非空行都是带盘符的本机绝对路径（文件或目录）。
+ * 是则逐行返回，否则返回 null。只认盘符路径，/x 这种在远程或 Git Bash 里含义不定，不处理。
+ */
+export function parsePathListBlock(text: string): PathListLine[] | null {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0 || lines.length > PATH_LIST_MAX_LINES) return null;
+  const result: PathListLine[] = [];
+  for (const line of lines) {
+    if (!/^[a-zA-Z]:[\\/]/.test(line)) return null;
+    const dir = parseInlineDirPath(line);
+    if (dir) {
+      result.push({ path: dir, kind: 'dir' });
+      continue;
+    }
+    const file = parseInlineFilePath(line);
+    // 带行号的（a.ts:12）是代码引用，不当成交付文件清单
+    if (!file || file.line !== undefined) return null;
+    result.push({ path: file.path, kind: 'file' });
+  }
+  return result;
+}

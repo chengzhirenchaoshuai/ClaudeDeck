@@ -75,6 +75,7 @@ export default {
   'files.search': '搜索文件...',
   'files.revealInFinder': '在 {fileManager} 中显示',
   'files.openDefault': '使用默认应用打开',
+  'files.openInFileManager': '在 {fileManager} 中打开',
   'files.openVscodeShort': '在 VS Code 中打开',
   'files.revealInTree': '在文件树中定位',
   'files.pathCopied': '已复制路径',

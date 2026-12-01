@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { isBareFileMissing, parseInlineDirPath, parseInlineFilePath, resolveSessionPath } from '../file-path-link';
+import { isBareFileMissing, parseInlineDirPath, parseInlineFilePath, parsePathListBlock, resolveSessionPath } from '../file-path-link';
 
 describe('parseInlineFilePath', () => {
   it('识别原先漏掉的路径（例子取自真实会话）', () => {
@@ -114,5 +114,37 @@ describe('parseInlineDirPath', () => {
     expect(parseInlineDirPath('/usr/bin')).toBeNull();
     expect(parseInlineDirPath('npm run dev')).toBeNull();
     expect(parseInlineDirPath('https://a.com/')).toBeNull();
+  });
+});
+
+describe('parsePathListBlock', () => {
+  it('识别纯路径清单（例子取自真实会话）', () => {
+    const text = [
+      'F:\\AI\\mywork\\GaussDB\\专题\\261202-Gsglms回切事务影响排查\\Gsglms回切事务影响-分析报告-v0.1.docx',
+      'F:\\AI\\mywork\\GaussDB\\专题\\261202-Gsglms回切事务影响排查\\Gsglms回切事务影响-分析报告.md',
+      'F:\\AI\\mywork\\GaussDB\\专题\\261202-Gsglms回切事务影响排查\\脚本\\截图\\',
+      '',
+    ].join('\n');
+    expect(parsePathListBlock(text)?.map((l) => l.kind)).toEqual(['file', 'file', 'dir']);
+    expect(parsePathListBlock(text)?.[2].path).toBe('F:\\AI\\mywork\\GaussDB\\专题\\261202-Gsglms回切事务影响排查\\脚本\\截图\\');
+    expect(parsePathListBlock('C:/Program Files/app/a b.txt\r\nC:\\tmp')).toEqual([
+      { path: 'C:/Program Files/app/a b.txt', kind: 'file' },
+      { path: 'C:\\tmp', kind: 'dir' },
+    ]);
+  });
+
+  it('混有代码、命令、相对路径或行号时不算', () => {
+    for (const s of [
+      '',
+      'cd F:\\AI\\x',
+      'F:\\AI\\a.md\necho hi',
+      'F:\\AI\\a.md\nsrc/b.ts',
+      'F:\\AI\\a.ts:12',
+      '/f/AI/a.md',
+      'C:\\tools\\a.exe --config b.json',
+      Array.from({ length: 51 }, (_, i) => `F:\\a\\${i}.md`).join('\n'),
+    ]) {
+      expect(parsePathListBlock(s), s).toBeNull();
+    }
   });
 });
