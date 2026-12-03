@@ -1,10 +1,10 @@
 import { create } from 'zustand';
 
-/** 拖出窗口时松开太快、还在后台拉取的远程文件 */
+/** 后台拉取的远程文件：右键下载，或拖出窗口时松开太快 */
 export interface PullItem {
   id: number;
   name: string;
-  /** 识别出的目标文件夹；null 表示下载完成后由用户选择保存位置 */
+  /** 目标位置：下载时是选好的完整路径，拖出时是识别出的文件夹；null 表示下载完成后由用户选择保存位置 */
   target: string | null;
   received: number;
   /** 远端文件大小，0 表示还不知道 */

@@ -1,4 +1,5 @@
 //! 从文件树把文件拖出窗口：发起系统级拖拽，放到桌面、资源管理器或其他程序。
+//! 右键“下载到…”、预览里的“另存为”也用这里的拉取任务下载远程文件，以便显示进度。
 //!
 //! 本机文件直接拖。远程文件要先用 scp 下载到本机缓存，拖出窗口时立即开始下载：
 //! - 下载完成时左键仍按着：进入系统拖拽，和本机文件一样；
@@ -37,8 +38,10 @@ fn cleanup_drag_cache(root: &Path) {
 
 /// 一次远程文件拉取
 struct Pull {
-    /// 本机缓存文件（保留原文件名）
+    /// 正在写入的本机文件：拖拽缓存文件（保留原文件名），或“下载到”目标旁的临时文件
     local: PathBuf,
+    /// “下载到”由用户选好的完整路径，下载完成后把临时文件改名过去；拖出窗口时为 None
+    dest: Option<PathBuf>,
     /// 远端文件大小，0 表示还不知道
     total: AtomicU64,
     /// 下载结果，None 表示进行中
@@ -87,10 +90,18 @@ fn unique_dest(dir: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
-/// 下载已完成且目标已知时复制过去。下载结束和松开鼠标两处都会调用，只复制一次
+/// 下载已完成且目标已知时放到目标位置。下载结束和松开鼠标两处都会调用，只处理一次
 fn deliver(pull: &Pull) {
     let downloaded = matches!(*pull.result.lock().unwrap(), Some(Ok(())));
     if !downloaded {
+        return;
+    }
+    if let Some(dest) = &pull.dest {
+        *pull.saved.lock().unwrap() = Some(
+            std::fs::rename(&pull.local, dest)
+                .map(|_| dest.clone())
+                .map_err(|e| format!("保存失败: {}", e)),
+        );
         return;
     }
     let Some(dir) = pull.target.lock().unwrap().clone() else { return };
@@ -107,7 +118,26 @@ fn deliver(pull: &Pull) {
     );
 }
 
-/// 开始拉取：在拖拽缓存里建子目录，后台用 scp 下载，同时查询远端大小用于显示进度
+/// “下载到”的临时文件路径：与目标同目录，完成后改名即可，中途失败也不影响已有的同名文件
+fn part_path(dest: &Path, id: u64) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{}.part", std::process::id(), id));
+    dest.with_file_name(name)
+}
+
+/// 删除没下完的临时文件：取消后 scp 可能还没退出、占着文件，稍等重试
+async fn remove_part(path: &Path) {
+    for _ in 0..20 {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            _ => return,
+        }
+    }
+}
+
+/// 为拖出窗口开始拉取：在拖拽缓存里建子目录，下载到其中
 fn start_pull(uri: &str) -> Result<(u64, Arc<Pull>), String> {
     let name = uri
         .rsplit(['/', '\\'])
@@ -122,19 +152,25 @@ fn start_pull(uri: &str) -> Result<(u64, Arc<Pull>), String> {
         .unwrap_or_default();
     let dir = root.join(stamp.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建缓存目录失败: {}", e))?;
-    let local = dir.join(name);
+    let id = NEXT_PULL_ID.fetch_add(1, Ordering::Relaxed);
+    let pull = spawn_pull(id, uri, dir.join(name), None)?;
+    Ok((id, pull))
+}
+
+/// 后台用 scp 下载到 local，同时查询远端大小用于显示进度
+fn spawn_pull(id: u64, uri: &str, local: PathBuf, dest: Option<PathBuf>) -> Result<Arc<Pull>, String> {
     let mut cmd = commands::remote::scp_download_command(uri, &local)?;
 
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
     let pull = Arc::new(Pull {
         local,
+        dest,
         total: AtomicU64::new(0),
         result: StdMutex::new(None),
         target: StdMutex::new(None),
         saved: StdMutex::new(None),
         cancel: StdMutex::new(Some(cancel_tx)),
     });
-    let id = NEXT_PULL_ID.fetch_add(1, Ordering::Relaxed);
     pulls().lock().unwrap().insert(id, pull.clone());
 
     // 远端大小只用于进度，查不到不影响下载
@@ -174,8 +210,12 @@ fn start_pull(uri: &str) -> Result<(u64, Arc<Pull>), String> {
         };
         *task_pull.result.lock().unwrap() = Some(result);
         deliver(&task_pull);
+        // 失败、取消时不留下没下完的临时文件（改名成功后它已不存在）
+        if task_pull.dest.is_some() {
+            remove_part(&task_pull.local).await;
+        }
     });
-    Ok((id, pull))
+    Ok(pull)
 }
 
 // ---------------------------------------------------------------------------
@@ -356,17 +396,31 @@ pub(crate) async fn start_file_drag(window: tauri::Window, path: String) -> Resu
     }
 }
 
+/// “下载到”：在后台把远程文件下载到用户选好的位置，返回拉取任务 id，前端据此显示进度
+#[tauri::command]
+pub(crate) async fn start_download(src: String, dest: String) -> Result<u64, String> {
+    if !src.starts_with(commands::remote::REMOTE_SCHEME) {
+        return Err("不是远程文件".to_string());
+    }
+    reject_unsafe_path(&dest)?;
+    let dest = PathBuf::from(dest);
+    let id = NEXT_PULL_ID.fetch_add(1, Ordering::Relaxed);
+    let part = part_path(&dest, id);
+    spawn_pull(id, &src, part, Some(dest))?;
+    Ok(id)
+}
+
 /// 拉取进度
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PullStatus {
-    /// 已下载字节数（本地缓存文件当前大小）
+    /// 已下载字节数（正在写入的本机文件当前大小）
     received: u64,
     /// 远端文件大小，0 表示还不知道
     total: u64,
     /// 下载已完成
     downloaded: bool,
-    /// 已复制到目标文件夹后的完整路径
+    /// 已保存到的完整路径
     saved_to: Option<String>,
     /// 下载或复制失败的原因
     error: Option<String>,
@@ -411,6 +465,16 @@ pub(crate) async fn close_pull(id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_path_is_sibling() {
+        let part = part_path(Path::new("C:\\下载\\a.zip"), 7);
+        assert_eq!(part.parent(), Some(Path::new("C:\\下载")));
+        assert_eq!(
+            part.file_name().unwrap().to_str().unwrap(),
+            format!("a.zip.{}-7.part", std::process::id())
+        );
+    }
 
     #[test]
     fn unique_dest_adds_number() {

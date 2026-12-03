@@ -499,7 +499,11 @@ export const bridge = {
   startFileDrag: (path: string) =>
     invoke<DragOutcome>('start_file_drag', { path }),
 
-  /** 拖出远程文件时松开太快、后台继续拉取的进度 */
+  /** 把远程文件下载到本机指定位置，立即返回拉取任务 id */
+  startDownload: (src: string, dest: string) =>
+    invoke<number>('start_download', { src, dest }),
+
+  /** 后台拉取（下载到本机，或拖出远程文件时松开太快）的进度 */
   pullStatus: (id: number) =>
     invoke<PullStatus>('pull_status', { id }),
 
@@ -541,7 +545,7 @@ export const bridge = {
   writeFileBase64: (path: string, data: string) =>
     invoke<void>('write_file_base64', { path, data }),
 
-  /** 另存为：src 可以是本机路径或 ssh:// 远程路径，dest 为本机路径 */
+  /** 另存为：src、dest 都是本机路径，远程文件用 startDownload */
   saveFileAs: (src: string, dest: string) =>
     invoke<void>('save_file_as', { src, dest }),
 

@@ -1,7 +1,7 @@
 // 把文件“拿到本机”：另存为，或从文件树拖出窗口（系统级拖拽）。
 // 本机文件和远程文件（ssh:// URI）都支持。
 import { save } from '@tauri-apps/plugin-dialog';
-import { bridge } from './tauri-bridge';
+import { bridge, isRemotePath } from './tauri-bridge';
 import { showToast } from '../components/shared/Toast';
 import { t } from './i18n';
 import { finishSystemDrag } from './drag-state';
@@ -11,7 +11,10 @@ function fileNameOf(path: string): string {
   return path.split(/[\/]/).pop() || 'file';
 }
 
-/** 弹出保存对话框，把文件另存到本机。用户取消时返回 false */
+/**
+ * 弹出保存对话框，把文件另存到本机。用户取消时返回 false。
+ * 远程文件转为后台下载，由 PullProgress 显示进度和结果，这里不等下载完成。
+ */
 export async function saveFileAsWithDialog(path: string): Promise<boolean> {
   const name = fileNameOf(path);
   const dot = name.lastIndexOf('.');
@@ -22,6 +25,11 @@ export async function saveFileAsWithDialog(path: string): Promise<boolean> {
   });
   if (!dest) return false;
   try {
+    if (isRemotePath(path)) {
+      const id = await bridge.startDownload(path, dest);
+      usePullStore.getState().addPull(id, fileNameOf(dest), dest);
+      return true;
+    }
     await bridge.saveFileAs(path, dest);
     showToast(t('files.savedAs').replace('{path}', dest), 'success');
   } catch (err) {

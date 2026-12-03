@@ -569,6 +569,7 @@ pub fn run() {
             commands::files::copy_file,
             commands::files::save_file_as,
             commands::drag_out::start_file_drag,
+            commands::drag_out::start_download,
             commands::drag_out::pull_status,
             commands::drag_out::save_pull,
             commands::drag_out::close_pull,
