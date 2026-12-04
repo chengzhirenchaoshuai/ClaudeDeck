@@ -32,15 +32,12 @@ import { tokenicodeTheme, tokenicodeHighlight } from '../../lib/codemirror-theme
 import { useT } from '../../lib/i18n';
 import { showToast } from '../shared/Toast';
 import { saveFileAsWithDialog } from '../../lib/file-transfer';
+import { getExt, isUnsupportedExt, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, PDF_EXT } from '../../lib/preview-kind';
+import { FileExplorer } from './FileExplorer';
 
 /* ================================================================
    Helpers
    ================================================================ */
-
-function getExt(path: string): string {
-  const parts = path.split('.');
-  return parts.length > 1 ? parts.pop()!.toLowerCase() : '';
-}
 
 function getFileName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
@@ -95,13 +92,6 @@ function injectBaseTag(html: string, filePath: string): string {
 const MARKDOWN_EXTS = new Set(['md', 'mdx']);
 const HTML_EXTS = new Set(['html', 'htm', 'xhtml']);
 const SVG_EXT = 'svg';
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico']);
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'avi']);
-const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'aac', 'm4a']);
-const PDF_EXT = 'pdf';
-const BINARY_EXTS = new Set(['zip', 'tar', 'gz', 'rar', '7z', 'exe', 'dmg', 'pkg',
-  'woff', 'woff2', 'ttf', 'otf', 'eot',
-  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'db', 'sqlite']);
 
 const TRANSLATION_CONFIG_KEY = 'tokenicode-skill-translation-config-v1';
 const MARKDOWN_TRANSLATION_CACHE_KEY = 'tokenicode-skill-markdown-translations-v1';
@@ -152,6 +142,7 @@ export function FilePreview() {
   const t = useT();
   const selectedFile = useFileStore((s) => s.selectedFile);
   const fileContent = useFileStore((s) => s.fileContent);
+  const previewFailure = useFileStore((s) => s.previewFailure);
   const isLoadingContent = useFileStore((s) => s.isLoadingContent);
   const previewMode = useFileStore((s) => s.previewMode);
   const setPreviewMode = useFileStore((s) => s.setPreviewMode);
@@ -192,7 +183,8 @@ export function FilePreview() {
   const isVideo = VIDEO_EXTS.has(ext);
   const isAudio = AUDIO_EXTS.has(ext);
   const isPdf = ext === PDF_EXT;
-  const isBinary = BINARY_EXTS.has(ext);
+  // 无法预览：已知不支持的格式，或读取后发现是二进制、读取失败
+  const isUnsupported = isUnsupportedExt(ext) || previewFailure !== null;
   const hasPreview = isMarkdown || isHtml || isSvg;
   const isEditing = previewMode === 'edit';
   const isDirty = editContent !== null && editContent !== fileContent;
@@ -206,6 +198,18 @@ export function FilePreview() {
     if (!content) return 0;
     return content.split('\n').length;
   }, [fileContent, editContent, isEditing]);
+
+  // 无法预览时在预览区显示文件树并定位到该文件；文件不在当前项目里则只显示提示。
+  // 文件树可能稍后才加载好，找到之前随 tree 变化重试，找到后不再重复定位
+  const tree = useFileStore((s) => s.tree);
+  const [treeShownFor, setTreeShownFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isUnsupported || !selectedFile) {
+      setTreeShownFor(null);
+    } else if (treeShownFor !== selectedFile) {
+      setTreeShownFor(useFileStore.getState().revealInTree(selectedFile) ? selectedFile : null);
+    }
+  }, [isUnsupported, selectedFile, tree, treeShownFor]);
 
   const langExtension = useMemo(() => getLanguageExtension(ext), [ext]);
 
@@ -262,7 +266,7 @@ export function FilePreview() {
 
   // 复制文件内容：只对文本文件开放（图片/PDF/音视频的 fileContent 是 data URL），编辑中复制当前编辑内容
   const [copied, setCopied] = useState(false);
-  const isTextFile = !isImage && !isPdf && !isVideo && !isAudio && !isBinary;
+  const isTextFile = !isImage && !isPdf && !isVideo && !isAudio && !isUnsupported;
   const textToCopy = isEditing ? (editContent ?? fileContent) : fileContent;
   const handleCopyContent = useCallback(() => {
     if (textToCopy === null) return;
@@ -286,6 +290,7 @@ export function FilePreview() {
 
   /* Mode tabs for the header */
   const modeTabs = useMemo(() => {
+    if (isUnsupported) return [];
     if (isMarkdown) {
       // Markdown — preview + edit only
       return [
@@ -301,14 +306,14 @@ export function FilePreview() {
         { id: 'edit' as const, label: t('files.edit') },
       ];
     }
-    if (!isBinary && !isImage && !isPdf && !isVideo && !isAudio) {
+    if (!isImage && !isPdf && !isVideo && !isAudio) {
       return [
         { id: 'source' as const, label: t('files.source') },
         { id: 'edit' as const, label: t('files.edit') },
       ];
     }
     return [];
-  }, [hasPreview, isMarkdown, isBinary, isImage, t]);
+  }, [hasPreview, isMarkdown, isUnsupported, isImage, isPdf, isVideo, isAudio, t]);
 
   // 远程文件只读：不能编辑保存，也不能交给本机程序打开（路径在远端）
   const isRemoteFile = isRemotePath(selectedFile);
@@ -500,6 +505,32 @@ export function FilePreview() {
               {t('files.loading')}
             </div>
           </div>
+        ) : isUnsupported ? (
+          /* 无法预览：上方提示，下方显示定位到该文件的文件树 */
+          <div className="flex flex-col h-full">
+            <div className={`text-center space-y-3 px-4 py-6 flex-shrink-0
+              ${treeShownFor ? 'border-b border-border-subtle' : 'my-auto'}`}>
+              <FileIcon name={fileName} size={40} className="text-text-tertiary mx-auto" />
+              <div className="text-xs text-text-muted">{t('files.binaryFile')}</div>
+              {previewFailure?.message && (
+                <div className="text-xs text-text-tertiary break-all selectable">{previewFailure.message}</div>
+              )}
+              {/* 无法预览：本机可在资源管理器中显示；远程只有文件树，下方没有时才给按钮 */}
+              {!(isRemoteFile && treeShownFor) && <button
+                onClick={revealSelectedFile}
+                className="px-3 py-1.5 text-xs rounded-lg bg-bg-secondary
+                  text-text-muted hover:bg-bg-tertiary hover:text-text-primary
+                  transition-smooth cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none"
+                  stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+                  <path d="M2 4.5A1.5 1.5 0 013.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" />
+                </svg>
+                {revealLabel}
+              </button>}
+            </div>
+            {treeShownFor && <div className="flex-1 min-h-0"><FileExplorer /></div>}
+          </div>
         ) : isImage && selectedFile && fileContent ? (
           /* Image preview: use base64 data URL from Rust backend */
           <div className="flex items-center justify-center h-full p-4 overflow-auto">
@@ -547,26 +578,6 @@ export function FilePreview() {
               controls
               className="w-full max-w-md"
             />
-          </div>
-        ) : isBinary ? (
-          <div className="flex items-center justify-center h-full">
-            <div className="text-center space-y-3">
-              <FileIcon name={fileName} size={40} className="text-text-tertiary" />
-              <div className="text-xs text-text-muted">{t('files.binaryFile')}</div>
-              {/* 无法预览：本机在资源管理器中显示，远程在文件树中定位 */}
-              <button
-                onClick={revealSelectedFile}
-                className="px-3 py-1.5 text-xs rounded-lg bg-bg-secondary
-                  text-text-muted hover:bg-bg-tertiary hover:text-text-primary
-                  transition-smooth cursor-pointer inline-flex items-center gap-1.5"
-              >
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none"
-                  stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
-                  <path d="M2 4.5A1.5 1.5 0 013.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" />
-                </svg>
-                {revealLabel}
-              </button>
-            </div>
           </div>
         ) : isEditing ? (
           /* Edit mode: CodeMirror 6 editor */

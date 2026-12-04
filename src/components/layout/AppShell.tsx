@@ -292,8 +292,9 @@ export function AppShell({ sidebar, main, secondary }: AppShellProps) {
       )}
       {/* Secondary Panel — animates to w-0 when hidden or preview mode */}
       {secondary && (
+        /* 用 clip 而不是 hidden：收起时里面的文件树定位会 scrollIntoView，hidden 容器会被横向滚动 */
         <div
-          className={`flex-shrink-0 overflow-hidden ${panelTransition}`}
+          className={`flex-shrink-0 overflow-clip ${panelTransition}`}
           style={{ width: showSecondary ? `${secondaryPanelWidth}px` : '0px' }}
         >
           <div

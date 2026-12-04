@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { bridge, FileNode, RecentProject, isRemotePath } from '../lib/tauri-bridge';
 import { isHomeDirectory } from '../lib/home-dir';
+import { getExt, isDataUrlPreview, isUnsupportedExt, looksBinary } from '../lib/preview-kind';
 
 export type FileChangeKind = 'created' | 'modified' | 'removed';
 export type PreviewMode = 'preview' | 'source' | 'edit';
@@ -9,12 +10,37 @@ export type PreviewMode = 'preview' | 'source' | 'edit';
 const _pendingChanges = new Map<string, FileChangeKind>();
 let _changeFlushRaf = 0;
 
+/** 无法预览的原因；message 为读取失败时的错误信息 */
+export interface PreviewFailure {
+  message: string | null;
+}
+
+/** 读取要预览的文件 */
+async function loadPreview(path: string): Promise<{ fileContent: string | null; previewFailure: PreviewFailure | null }> {
+  const ext = getExt(path);
+  if (isUnsupportedExt(ext)) return { fileContent: null, previewFailure: { message: null } };
+  try {
+    if (isDataUrlPreview(ext)) {
+      return { fileContent: await bridge.readFileBase64(path), previewFailure: null };
+    }
+    const content = await bridge.readFileContent(path);
+    if (looksBinary(content)) return { fileContent: null, previewFailure: { message: null } };
+    return { fileContent: content, previewFailure: null };
+  } catch (err) {
+    // 本机读文本遇到非 UTF-8 内容（多为二进制）也是无法预览，不必显示英文报错
+    const message = String(err);
+    return { fileContent: null, previewFailure: { message: message.includes('valid UTF-8') ? null : message } };
+  }
+}
+
 interface FileState {
   tree: FileNode[];
   isLoading: boolean;
   selectedFile: string | null;
   fileContent: string | null;
   isLoadingContent: boolean;
+  /** 选中的文件无法预览（格式不支持、内容是二进制、读取失败），此时 fileContent 为 null */
+  previewFailure: PreviewFailure | null;
   previewMode: PreviewMode;
   rootPath: string;
 
@@ -116,6 +142,7 @@ export const useFileStore = create<FileState>()((set, get) => ({
   selectedFile: null,
   fileContent: null,
   isLoadingContent: false,
+  previewFailure: null,
   previewMode: 'preview' as PreviewMode,
   rootPath: '',
   editContent: null,
@@ -203,49 +230,18 @@ export const useFileStore = create<FileState>()((set, get) => ({
 
     // Toggle selection: click again to deselect
     if (selectedFile === path) {
-      set({ selectedFile: null, fileContent: null, isLoadingContent: false, editContent: null });
+      set({ selectedFile: null, fileContent: null, isLoadingContent: false, previewFailure: null, editContent: null });
     } else {
-      set({ selectedFile: path, fileContent: null, isLoadingContent: true, previewMode: 'preview', editContent: null });
-
-      // Binary-preview files: skip text reading, render with file:// URL in FilePreview
-      const ext = path.split('.').pop()?.toLowerCase() || '';
-      const BINARY_PREVIEW = new Set([
-        'png','jpg','jpeg','gif','webp','bmp','ico',
-        'pdf','mp4','webm','mov','avi',
-        'mp3','wav','ogg','aac','m4a',
-      ]);
-
-      if (BINARY_PREVIEW.has(ext)) {
-        // Load binary files as base64 data URL for rendering in webview
-        try {
-          const dataUrl = await bridge.readFileBase64(path);
-          if (get().selectedFile === path) {
-            set({ fileContent: dataUrl, isLoadingContent: false });
-          }
-        } catch {
-          if (get().selectedFile === path) {
-            set({ fileContent: null, isLoadingContent: false });
-          }
-        }
-      } else {
-        try {
-          const content = await bridge.readFileContent(path);
-          // Only update if selectedFile hasn't changed during the async call
-          if (get().selectedFile === path) {
-            set({ fileContent: content, isLoadingContent: false });
-          }
-        } catch (err) {
-          if (get().selectedFile === path) {
-            set({ fileContent: `// Error loading file: ${err}`, isLoadingContent: false });
-          }
-        }
-      }
+      set({ selectedFile: path, fileContent: null, isLoadingContent: true, previewFailure: null, previewMode: 'preview', editContent: null });
+      const loaded = await loadPreview(path);
+      // 读取期间可能已切到别的文件
+      if (get().selectedFile === path) set({ ...loaded, isLoadingContent: false });
     }
   },
 
-  clearSelection: () => set({ selectedFile: null, fileContent: null, isLoadingContent: false, editContent: null }),
+  clearSelection: () => set({ selectedFile: null, fileContent: null, isLoadingContent: false, previewFailure: null, editContent: null }),
 
-  closePreview: () => set({ selectedFile: null, fileContent: null, isLoadingContent: false, editContent: null }),
+  closePreview: () => set({ selectedFile: null, fileContent: null, isLoadingContent: false, previewFailure: null, editContent: null }),
 
   setPreviewMode: (mode: PreviewMode) => {
     const state = get();
@@ -293,23 +289,11 @@ export const useFileStore = create<FileState>()((set, get) => ({
     if (!path) return;
     // Don't reload while user is editing
     if (get().editContent !== null) return;
-    try {
-      const ext = path.split('.').pop()?.toLowerCase() || '';
-      const BINARY_PREVIEW = new Set([
-        'png','jpg','jpeg','gif','webp','bmp','ico',
-        'pdf','mp4','webm','mov','avi',
-        'mp3','wav','ogg','aac','m4a',
-      ]);
-      if (BINARY_PREVIEW.has(ext)) {
-        const dataUrl = await bridge.readFileBase64(path);
-        if (get().selectedFile === path) set({ fileContent: dataUrl });
-      } else {
-        const content = await bridge.readFileContent(path);
-        if (get().selectedFile === path) set({ fileContent: content });
-      }
-    } catch {
-      // Silently fail — keep existing content
-    }
+    const loaded = await loadPreview(path);
+    if (get().selectedFile !== path || get().editContent !== null) return;
+    // 刷新失败时保留已显示的内容
+    if (loaded.fileContent === null && get().fileContent !== null) return;
+    set(loaded);
   },
 
   markFileChanged: (path: string, kind: FileChangeKind) => {
