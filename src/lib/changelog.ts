@@ -18,6 +18,59 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.8.4',
+    date: '2026-12-04',
+    highlights: {
+      zh: ['修复回退后重发丢会话；远程文件下载显示进度，路径代码块可逐行打开'],
+      en: ['Fixed losing the session when resending after a rewind; remote downloads show progress; path code blocks open line by line'],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: [
+            '纯路径代码块逐行可预览或打开，右键有文件菜单',
+            '远程文件「下载到」「另存为」显示进度、可取消，不再限制 100 MB',
+          ],
+          en: [
+            'Code blocks of plain paths can be previewed or opened line by line, with a file context menu',
+            'Remote "Download to" and "Save as" show progress, can be cancelled and no longer cap at 100 MB',
+          ],
+        },
+      },
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: [
+            '回退和切换新会话期间改为只读，切换中只允许终止',
+            '回退失败保留编辑文字，排队消息放回输入框',
+            '无法预览的文件统一提示并显示定位好的文件树，二进制内容不再显示成乱码',
+          ],
+          en: [
+            'The tab is read-only while rewinding or switching to the new session; only Stop is allowed while switching',
+            'A failed rewind keeps the edited text, and queued messages go back to the input box',
+            'Unpreviewable files show one notice with the file tree located to them; binary content no longer shows as garbled text',
+          ],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            '回退后重发丢会话：新会话没建成时恢复原会话，可直接重发',
+            '回退点被中断标记打乱或落在只有思考的回复上',
+            '续接启动后立即终止会丢历史',
+          ],
+          en: [
+            'Resending after a rewind lost the session; the original is now restored if the new one fails to start',
+            'Rewind points were thrown off by interrupt markers or landed on thinking-only replies',
+            'Stopping right after resuming lost the history',
+          ],
+        },
+      },
+    ],
+  },
+  {
     version: '1.8.3',
     date: '2026-11-27',
     highlights: {
