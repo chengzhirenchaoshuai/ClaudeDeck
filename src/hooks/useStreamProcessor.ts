@@ -1,12 +1,13 @@
 import { useCallback } from 'react';
 import { useChatStore, generateMessageId, type ChatMessage, type SessionStatus, type SessionMeta, type ActivityStatus } from '../stores/chatStore';
 import { useSessionStore } from '../stores/sessionStore';
-import { bridge } from '../lib/tauri-bridge';
 import { useAgentStore, resolveAgentId, getAgentDepth } from '../stores/agentStore';
 import { useRateLimitsStore } from '../stores/rateLimitsStore';
 import { noteRateLimitEvent } from './stream/usage-limit-resume';
 import type { StreamMessage } from '../lib/stream-message';
 import { formatErrorForUser } from './stream/errors';
+import { isRewinding } from '../lib/rewind-lock';
+import { hideSupersededSession } from '../lib/pending-fork';
 import { persistClaudeUuid } from './stream/token-state';
 import { bufferStreamDelta, flushStreamBuffer } from './stream/buffer';
 import type { StreamContext, StreamProcessorConfig } from './stream/context';
@@ -114,8 +115,14 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
 
     // Capture the CLI's own session ID from stream events (used for --resume)
     const cliSessionId = msg.session_id || msg.sessionId;
-    if (cliSessionId) {
-      const currentMeta = useChatStore.getState().getTab(tabId)?.sessionMeta;
+    const currentMeta = useChatStore.getState().getTab(tabId)?.sessionMeta;
+    // 启动失败的 CLI（如回退点无效）也会在 result 里报一个会话 ID，但磁盘上没有这个会话，不能采用；
+    // 回退分叉只认 init：此时新会话已确认建立，才能替换并隐藏旧分支
+    const sessionConfirmed = currentMeta?.forkFrom
+      ? msg.type === 'system' && msg.subtype === 'init'
+      : !(msg.type === 'result' && msg.subtype !== 'success');
+    // 回退进行中标签页 ID 不能变（回退按原 ID 操作），这个进程也马上要被结束
+    if (cliSessionId && sessionConfirmed && !isRewinding(tabId)) {
       const currentId = currentMeta?.sessionId;
       if (currentId !== cliSessionId) {
         // 回退分叉出的新会话：标签页还用着旧分支的 ID，这里和草稿一样迁移到新 ID
@@ -137,7 +144,10 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
             newTabs.delete(tabId);
             useChatStore.setState({ tabs: newTabs });
           }
-          useSessionStore.getState().promoteDraft(tabId, cliSessionId);
+          useSessionStore.getState().promoteDraft(tabId, cliSessionId, forkFrom);
+          if (forkFrom) {
+            window.dispatchEvent(new CustomEvent('claudedeck:session-forked', { detail: { from: forkFrom.id, to: cliSessionId } }));
+          }
           // 会话名已随 promoteDraft 迁到新 ID；远程会话还要写回远端主机的改名文件，
           // 否则其它客户端（以及重启后）看到的仍是首条消息而不是这个名字
           const carriedName = useSessionStore.getState().customPreviews[cliSessionId];
@@ -151,19 +161,9 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
           errTabId = tabId;
         }
 
-        useSessionStore.getState().fetchSessions();
-
-        // 新分支已接管这一行，再隐藏被替换的旧分支（JSONL 保留以便恢复）。
-        // 隐藏名单在会话所在主机的 CLI 配置目录：远程会话写到远端，写完刷新远程列表让新分支出现
-        if (forkFrom) {
-          const hide = forkFrom.host
-            ? bridge.hideRemoteSession(forkFrom.host, forkFrom.id)
-                .then(() => useSessionStore.getState().fetchRemoteSessions())
-            : bridge.hideSession(forkFrom.id);
-          hide.catch((error: unknown) => {
-            console.warn('[ClaudeDeck:rewind] failed to hide superseded session:', error);
-          });
-        }
+        // 新分支已接管这一行：先隐藏被替换的旧分支再刷新列表，免得旧分支的行又冒出来
+        if (forkFrom) void hideSupersededSession(forkFrom);
+        else useSessionStore.getState().fetchSessions();
       }
     }
 

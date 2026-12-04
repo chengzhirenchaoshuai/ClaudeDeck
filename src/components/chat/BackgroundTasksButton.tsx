@@ -5,6 +5,7 @@ import { useActiveTab, useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useBackgroundTaskStore, useTabBackgroundTasks } from '../../stores/backgroundTaskStore';
 import { bridge, type TaskOutput } from '../../lib/tauri-bridge';
+import { isSessionLocked } from '../../lib/rewind-lock';
 import { interruptTurn } from '../../lib/interrupt-turn';
 import { canReadOutput, isRunning, stopFollowUp, type BackgroundTask } from '../../lib/background-tasks';
 import { stripAnsi } from '../../lib/strip-ansi';
@@ -208,7 +209,7 @@ export function BackgroundTasksButton() {
   // 中断只结束当前回合，CLI 进程保留；排队的停止通知随下一条消息送达模型
   const handleInterrupt = () => {
     setBlockedAfterStop(false);
-    if (!stdinId || !tabId) return;
+    if (!stdinId || !tabId || isSessionLocked(tabId)) return;
     void interruptTurn(tabId, stdinId).then((ok) => {
       if (!ok) showToast(t('bgTask.interruptFailed'), 'error');
     });

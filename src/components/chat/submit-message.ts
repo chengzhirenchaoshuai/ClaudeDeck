@@ -14,6 +14,7 @@ import { useProviderStore } from '../../stores/providerStore';
 import { bridge, type UnifiedCommand } from '../../lib/tauri-bridge';
 import { hasStreamListener, releaseStreamListener } from '../../lib/stream-listeners';
 import { flushStreamBuffer } from '../../hooks/stream/buffer';
+import { persistClaudeUuid } from '../../hooks/stream/token-state';
 import {
   cliLaunchArgs, envFingerprint, resolveModelForProvider, resolveModelOrError, resolveThinkingLevelForProvider,
 } from '../../lib/api-provider';
@@ -23,6 +24,7 @@ import { buildCompactCommand } from '../../lib/compact-command';
 import type { StreamMessage } from '../../lib/stream-message';
 import type { FileAttachment } from '../../hooks/useFileAttachments';
 import { dropStaleProcess, registerSessionListeners } from './session-launch';
+import { restorePendingFork } from '../../lib/pending-fork';
 import type { SpawningSessions } from './stop-session';
 
 type Translate = (key: string) => string;
@@ -371,7 +373,8 @@ export async function launchTurn({
 
     // stdin 通信用本应用生成的 stdinId（不是 CLI 自己的 sessionId）。
     // 有 stdinId 说明：(a) 有预热好的进程在等待，或 (b) 活动会话里的后续消息
-    let stdinId = getActiveTabState().sessionMeta.stdinId;
+    const metaOf = () => useChatStore.getState().getTab(tabId)?.sessionMeta ?? {};
+    let stdinId = metaOf().stdinId;
     let sentViaStdin = false;
 
     if (stdinId) {
@@ -382,7 +385,7 @@ export async function launchTurn({
           await bridge.sendStdin(stdinId, text);
           sentViaStdin = true;
           // 兜底：第一次经 stdin 发送成功后一定记下 spawnedModel
-          if (!getActiveTabState().sessionMeta.spawnedModel) {
+          if (!metaOf().spawnedModel) {
             setSessionMeta(tabId, { spawnedModel: resolveModelForProvider(selectedModel) });
           }
         } catch (stdinErr) {
@@ -401,11 +404,13 @@ export async function launchTurn({
     // 模式经 startSession 的参数传入，不再加文本前缀（stream-json 模式下 /ask、/plan 前缀会报“Unknown skill”）。
 
     // 已加载的历史会话用 --resume 续接；只认 CLI 的真实会话 ID（UUID），不认本应用生成的 desk_ 临时 ID
-    const rawSessionId = getActiveTabState().sessionMeta.sessionId;
+    // 上次回退分叉没有成功（进程没确认新会话就没了）：先恢复原会话和回退点
+    restorePendingFork(tabId);
+    const { sessionId: rawSessionId, rewoundFromSessionId, resumeAtUuid } = metaOf();
     const existingSessionId = rawSessionId && !rawSessionId.startsWith('desk_') ? rawSessionId : undefined;
 
     // TK-329：只清理本标签页旧 stdinId 的监听，不能用全局的 __claudeUnlisten（会误杀别的标签页）
-    const oldStdinId = getActiveTabState().sessionMeta.stdinId;
+    const oldStdinId = metaOf().stdinId;
     if (oldStdinId && hasStreamListener(oldStdinId)) {
       releaseStreamListener(oldStdinId);
       flushStreamBuffer(oldStdinId);
@@ -424,9 +429,19 @@ export async function launchTurn({
     exitPlanModeSeenRef.current = false;
 
     // TK-329：先登记 stdinId → tabId，再注册监听，启动后立即到达的事件才能正确路由
-    const earlyTabId = useSessionStore.getState().selectedSessionId;
-    if (earlyTabId) {
-      useSessionStore.getState().registerStdinTab(preGeneratedId, earlyTabId);
+    useSessionStore.getState().registerStdinTab(preGeneratedId, tabId);
+
+    // 回退：新分支替换旧分支显示，旧 JSONL 留在磁盘上以便恢复。
+    // 标签页先保留旧 ID，等 CLI 用 init 确认新分支后（useStreamProcessor）再把标签页、列表行和会话名
+    // 一起迁移过去，并隐藏旧分支；没确认就失败或被终止时由 restorePendingFork 恢复。
+    // 必须在启动之前登记：init 可能在 startSession 返回之前就到，登记晚了会错过迁移；
+    // 登记后标签页进入“切换中”，期间只允许终止（见 rewind-lock.ts）。
+    if (rewoundFromSessionId) {
+      setSessionMeta(tabId, {
+        rewoundFromSessionId: undefined,
+        resumeAtUuid: undefined,
+        forkFrom: { id: rewoundFromSessionId, host: hostOfPath(cwd), resumeAt: resumeAtUuid },
+      });
     }
 
     await registerSessionListeners(preGeneratedId, () => tabId, handleStreamMessage, handleStderrLine);
@@ -448,7 +463,7 @@ export async function launchTurn({
       resume_session_id: existingSessionId || undefined,
       // 回退后的第一次启动：续接到回退点并分叉出新会话，模型只记得回退点之前的历史
       resume_session_at: existingSessionId
-        ? getActiveTabState().sessionMeta.resumeAtUuid || undefined
+        ? resumeAtUuid || undefined
         : undefined,
       ...cliLaunchArgs(liveResolvedModel, liveThinkingLevel),
       session_mode: (liveSessionMode === 'ask' || liveSessionMode === 'plan') ? liveSessionMode : undefined,
@@ -464,15 +479,21 @@ export async function launchTurn({
       bridge.killSession(preGeneratedId).catch(() => {});
       releaseStreamListener(preGeneratedId);
       useSessionStore.getState().unregisterStdinTab(preGeneratedId);
+      // 用户已经又发了一条（另起了新的启动）时，不能动它登记的分叉
+      if (spawning.get(tabId) === spawn) restorePendingFork(tabId);
       return;
     }
 
     // session_id 用于跟踪，stdinId（preGeneratedId）用于 stdin 通信
-    const rewoundFromSessionId = getActiveTabState().sessionMeta.rewoundFromSessionId;
-    setSessionMeta(tabId, {
-      sessionId: session.session_id,
-      rewoundFromSessionId: undefined,
-      resumeAtUuid: undefined,
+    // 续接时保留原会话 ID：session.session_id 是本应用的 desk_ 临时 ID，CLI 回报真实 ID 之前
+    // 就点终止撤回的话，会因为找不到原会话而丢掉全部历史
+    // init 可能已先到：标签页已迁移到新 ID，这时写到新标签页，并保留它的真实会话 ID
+    const liveTabId = useSessionStore.getState().getTabForStdin(preGeneratedId) ?? tabId;
+    const liveSessionId = useChatStore.getState().getTab(liveTabId)?.sessionMeta.sessionId;
+    const realSessionId = liveSessionId && !liveSessionId.startsWith('desk_') ? liveSessionId : undefined;
+    if (realSessionId) persistClaudeUuid(liveTabId, realSessionId);
+    setSessionMeta(liveTabId, {
+      sessionId: realSessionId ?? session.session_id,
       stdinId: preGeneratedId,
       envFingerprint: envFingerprint(),
       snapshotMode: liveSessionMode,
@@ -483,16 +504,6 @@ export async function launchTurn({
       spawnedModel: liveResolvedModel,
     });
 
-    // 回退：新分支替换旧分支显示，旧 JSONL 留在磁盘上以便恢复。
-    // 标签页先保留旧 ID，等 CLI 回报新分支的真实会话 ID 后（useStreamProcessor）
-    // 再把标签页、列表行和会话名一起迁移过去。不能改用 session.session_id：
-    // 那是本应用生成的 desk_ 临时 ID，列表里永远对不上，原会话的行会消失、改的名字也会丢。
-    // 旧分支也等到那时再隐藏：提前隐藏的话，列表刷新会先删掉这一行（远程列表要等这轮结束才刷新），
-    // 启动失败时还会把仍然有效的旧会话藏起来。
-    if (rewoundFromSessionId) {
-      setSessionMeta(tabId, { forkFrom: { id: rewoundFromSessionId, host: hostOfPath(cwd) } });
-    }
-
     // 会话列表以 CLI 目录为准，无需登记，直接刷新；JSONL 可能还没写入，稍后再刷新一次
     useSessionStore.getState().fetchSessions();
     setTimeout(() => useSessionStore.getState().fetchSessions(), 1500);
@@ -501,6 +512,7 @@ export async function launchTurn({
     if (sessionStdinId) {
       useSessionStore.getState().unregisterStdinTab(sessionStdinId);
     }
+    if (spawning.get(tabId) === spawn) restorePendingFork(tabId);
     // 已被用户终止的启动，失败了也不用再报错
     if (spawn?.cancelled) return;
     useChatStore.getState().setSessionStatus(tabId, 'error');

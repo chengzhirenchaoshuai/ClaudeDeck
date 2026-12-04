@@ -57,6 +57,19 @@ describe('stopCurrentSession', () => {
     restoreSendExtras: restoreSendExtras as never,
   });
 
+  it('切换新会话时终止：不发中断，断开监听、结束进程，恢复原会话和回退点', async () => {
+    executeRewind.mockResolvedValue(false);
+    useChatStore.getState().setSessionMeta(TAB, {
+      stdinId: 'live_stdin', sessionId: 'old', forkFrom: { id: 'old', resumeAt: 'a1' },
+    });
+    await stop();
+    expect(bridge.interruptSession).not.toHaveBeenCalled();
+    expect(bridge.killSession).toHaveBeenCalledWith('live_stdin');
+    expect(unlisten).toHaveBeenCalled();
+    expect(tab().sessionMeta).toMatchObject({ sessionId: 'old', rewoundFromSessionId: 'old', resumeAtUuid: 'a1' });
+    expect(tab().sessionMeta.forkFrom).toBeUndefined();
+  });
+
   it('回退进行中：终止不做任何事，状态和进程都交给回退处理', async () => {
     useChatStore.getState().setSessionMeta(TAB, { stdinId: 'live_stdin' });
     beginRewind(TAB);

@@ -9,6 +9,7 @@ import { useFileAttachments } from '../../hooks/useFileAttachments';
 import { useRewind } from '../../hooks/useRewind';
 import { useStreamProcessor } from '../../hooks/useStreamProcessor';
 import { useSessionStore } from '../../stores/sessionStore';
+import { showToast } from '../shared/Toast';
 import { useT } from '../../lib/i18n';
 import { SlashCommandPopover } from './SlashCommandPopover';
 import { useCommandStore } from '../../stores/commandStore';
@@ -27,7 +28,7 @@ import { stopCurrentSession, type SpawningSessions } from './stop-session';
 import { handleStderrLine as processStderrLine } from './stderr-handler';
 import { useAttachmentSync, useInputBarEvents, useRestoreSendExtras } from './useInputBarEvents';
 import { prepareSubmission, showUserTurn, launchTurn } from './submit-message';
-import { isRewinding, useIsRewinding } from '../../lib/rewind-lock';
+import { isSessionLocked, useIsRewinding, useIsSessionLocked } from '../../lib/rewind-lock';
 
 /* PlanApprovalBar removed — PlanReviewCard (triggered by ExitPlanMode detection)
    is the proper plan approval UI. The fallback bar was too broad: it appeared on
@@ -130,6 +131,8 @@ export function InputBar() {
   const isRunning = sessionStatus === 'running';
   // 回退进行中（回退面板、编辑消息、终止时撤回）：发送、终止、输入全部暂停，直到回退完成
   const rewinding = useIsRewinding(selectedSessionId);
+  // 只读：回退中，或回退后的新会话还没确认（后者只允许终止）
+  const locked = useIsSessionLocked(selectedSessionId);
   // 远程会话显示的是本地缓存、还没经 ssh 读到最新内容（主机可能没开）：只读，连上后自动放开
   const remoteCacheOnly = !!sessionMetaLive.remoteCacheOnly;
   // 提示建议：输入框为空且空闲时，用占位文字显示 CLI 预测的下一句话，按 Tab 填入
@@ -166,8 +169,14 @@ export function InputBar() {
 
   // --- Immediate command execution（实现见 immediate-commands.ts）---
   const executeImmediateCommand = useCallback(
-    (cmdName: string, args?: string) => runImmediateCommand(cmdName, args, setInputSync),
-    [setInputSync],
+    async (cmdName: string, args?: string) => {
+      if (isSessionLocked(useSessionStore.getState().selectedSessionId)) {
+        showToast(t('rewind.locked'), 'info');
+        return;
+      }
+      await runImmediateCommand(cmdName, args, setInputSync);
+    },
+    [setInputSync, t],
   );
 
   // 斜杠命令弹窗（实现见 useSlashCommands.ts）
@@ -194,8 +203,8 @@ export function InputBar() {
       useSessionStore.getState().addDraftSession(tabId, workingDirectory);
     }
     useChatStore.getState().ensureTab(tabId);
-    // 回退进行中不发送：回退结束时会截断对话、重置会话，新消息会被一起截掉或发给将被结束的进程
-    if (isRewinding(tabId)) return;
+    // 回退、切换新会话期间不发送：消息会被一起截掉，或发给将被结束、还没确认的进程
+    if (isSessionLocked(tabId)) return;
     // 远程会话还只是本地缓存：不发送，免得基于过时内容续接
     if (useChatStore.getState().getTab(tabId)?.sessionMeta.remoteCacheOnly) return;
 
@@ -203,6 +212,14 @@ export function InputBar() {
     const rawInput = getActiveTabState().inputDraft || textareaRef.current?.getText() || '';
     const prepared = await prepareSubmission({ tabId, rawInput, files, t, setInputSync, executeImmediateCommand });
     if (!prepared) return;
+    // 准备期间（读取技能等）可能开始了回退或切走了会话：不发送，输入框里的文字还在
+    if (isSessionLocked(tabId) || useSessionStore.getState().selectedSessionId !== tabId) {
+      // 准备时已取走回退摘要，放回去留给下一次发送
+      if (prepared.pendingSummary) {
+        useChatStore.getState().setSessionMeta(tabId, { pendingSummary: prepared.pendingSummary });
+      }
+      return;
+    }
 
     setInputSync('');
     if (await showUserTurn({ tabId, prepared, files, clearFiles, silentRestartRef })) return;
@@ -378,14 +395,14 @@ export function InputBar() {
     <div className="p-4 relative">
       <div className="max-w-5xl mx-auto relative">
         {/* Rewind Panel — positioned above the input area */}
-        {showRewindPanel && (
+        {showRewindPanel && !locked && (
           <RewindPanel key={selectedSessionId || 'new'} onClose={() => setShowRewindPanel(false)} />
         )}
 
         {/* Floating approval card — plan_review, question, or permission awaiting user response.
             悬浮在输入栏上方、盖在消息区之上：不占布局，消息区不会被挤矮；
             卡片之外的区域透明且不拦截点击，只有卡片本身挡住后面的内容。 */}
-        {floatingCard && (
+        {floatingCard && !rewinding && (
           <div key={`${selectedSessionId || 'new'}-${floatingCard.id}`}
             className="absolute left-0 right-0 bottom-full mb-3 z-20 pointer-events-none
               [&>div>div:first-child]:pointer-events-auto
@@ -468,9 +485,11 @@ export function InputBar() {
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
-              editable={!rewinding && !remoteCacheOnly}
+              editable={!locked && !remoteCacheOnly}
               placeholder={rewinding
                 ? t('rewind.inProgressHint')
+                : locked
+                ? t('rewind.switchingHint')
                 : remoteCacheOnly
                 ? t('input.remoteCacheOnly')
                 : showSuggestion
@@ -530,12 +549,12 @@ export function InputBar() {
             onChange={handleFileSelect}
           />
 
-          <ProjectFolderPicker disabled={isRunning} />
+          <ProjectFolderPicker disabled={isRunning || locked} />
 
-          <ModeSelector />
+          <ModeSelector disabled={locked} />
 
           {/* Think toggle */}
-          <ThinkLevelSelector disabled={isRunning} />
+          <ThinkLevelSelector disabled={isRunning || locked} />
 
           {/* Rewind button */}
           {showRewind && (
@@ -577,22 +596,22 @@ export function InputBar() {
           />
 
           {/* Model selector */}
-          <ModelSelector disabled={isRunning} />
+          <ModelSelector disabled={isRunning || locked} />
 
           {/* 回退进行中：占住终止按钮的位置，显示转圈和“回退中” */}
-          {rewinding && (
+          {locked && (
             <span
               className="flex-shrink-0 h-7 px-2.5 rounded-[10px] inline-flex items-center gap-1.5
                 bg-accent/10 text-accent text-[11px] whitespace-nowrap select-none animate-fade-in"
-              title={t('rewind.inProgressHint')}
+              title={t(rewinding ? 'rewind.inProgressHint' : 'rewind.switchingHint')}
               role="status"
             >
               <span className="w-3 h-3 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
-              {t('rewind.inProgress')}
+              {t(rewinding ? 'rewind.inProgress' : 'rewind.switching')}
             </span>
           )}
           {/* Stop button — visible only while running */}
-          {isRunning && !rewinding && (
+          {(isRunning || locked) && !rewinding && (
             <button
               onClick={() => stopCurrentSession({ spawning: spawningRef.current, executeRewind, restoreSendExtras })}
               className="flex-shrink-0 w-7 h-7 rounded-[10px]
@@ -611,7 +630,7 @@ export function InputBar() {
               of the textarea (e.g. placing the cursor) never accidentally trigger it. */}
           <button
             onClick={handleSubmit}
-            disabled={rewinding || remoteCacheOnly || isAwaiting || (!input.trim() && activePrefixes.length === 0)}
+            disabled={locked || remoteCacheOnly || isAwaiting || (!input.trim() && activePrefixes.length === 0)}
             className={`flex-shrink-0 w-7 h-7 rounded-[10px]
               flex items-center justify-center transition-smooth
               disabled:opacity-30 disabled:cursor-not-allowed

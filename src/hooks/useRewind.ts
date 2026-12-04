@@ -17,10 +17,11 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { bridge } from '../lib/tauri-bridge';
 import { releaseStreamListener } from '../lib/stream-listeners';
 import { parseTurns, type Turn } from '../lib/turns';
-import { resolveResumeAt, resolveResumeAtForLatest, recordUuidOf } from '../lib/rewind-point';
+import { resolveResumeAt, resolveResumeAtForLatest, recordUuidOf, hasRecordUuid } from '../lib/rewind-point';
+import { pendingRewindOf, restorePendingFork } from '../lib/pending-fork';
 import { t } from '../lib/i18n';
 import { showToast } from '../components/shared/Toast';
-import { beginRewind, endRewind, useIsRewinding } from '../lib/rewind-lock';
+import { beginRewind, endRewind, useIsSessionLocked } from '../lib/rewind-lock';
 
 export type RewindAction = 'restore_all' | 'restore_conversation' | 'restore_code' | 'summarize';
 
@@ -28,12 +29,11 @@ export type RewindAction = 'restore_all' | 'restore_conversation' | 'restore_cod
  * Restore files to a CLI checkpoint via bridge.rewindFiles().
  * Returns true if files were restored, false if no checkpoint available.
  */
-async function restoreFilesViaCheckpoint(turn: Turn, tabState: TabSession): Promise<boolean> {
+async function restoreFilesViaCheckpoint(turn: Turn, tabState: TabSession, cwd: string | null): Promise<boolean> {
   if (!turn.checkpointUuid) return false;
 
   const stdinId = tabState.sessionMeta.stdinId;
   const sessionId = tabState.sessionMeta.sessionId;
-  const cwd = useSettingsStore.getState().workingDirectory;
   if (!sessionId || !cwd) return false;
 
   try {
@@ -50,14 +50,14 @@ async function restoreFilesViaCheckpoint(turn: Turn, tabState: TabSession): Prom
 export function useRewind() {
   const messages = useActiveTab((t) => t.messages);
   const sessionStatus = useActiveTab((t) => t.sessionStatus);
-  const rewinding = useIsRewinding(useSessionStore((s) => s.selectedSessionId));
+  const locked = useIsSessionLocked(useSessionStore((s) => s.selectedSessionId));
 
   const turns = useMemo(() => parseTurns(messages), [messages]);
 
   /** Button visible as long as there are user messages */
   const showRewind = turns.length >= 1;
   /** Button enabled when there is at least 1 turn, not running and not already rewinding */
-  const canRewind = turns.length >= 1 && sessionStatus !== 'running' && !rewinding;
+  const canRewind = turns.length >= 1 && sessionStatus !== 'running' && !locked;
 
   /** 结束该标签页的 CLI 进程并清理监听（按 tabId 取，回退途中切换标签页也不会结束错进程） */
   const killProcess = useCallback(async (tid: string) => {
@@ -83,7 +83,8 @@ export function useRewind() {
     resumeAt?: string | null;
     pendingSummary?: string;
   } = {}) => {
-    const previousSessionId = useChatStore.getState().getTab(tid)?.sessionMeta.sessionId;
+    const previousMeta = useChatStore.getState().getTab(tid)?.sessionMeta;
+    const previousSessionId = previousMeta?.sessionId;
     useChatStore.getState().setSessionStatus(tid, 'idle');
     if (opts.keepSession) {
       useChatStore.getState().setSessionMeta(tid, { stdinId: undefined });
@@ -94,7 +95,8 @@ export function useRewind() {
       // 有回退点时保留旧会话 ID 用于续接；没有（回到第一轮 / 还没有 CLI 会话）则开新会话
       sessionId: opts.resumeAt ? previousSessionId : undefined,
       resumeAtUuid: opts.resumeAt ?? undefined,
-      rewoundFromSessionId: previousSessionId,
+      // 已回退到第一轮还没发送成功时没有会话 ID，保留之前记下的旧分支
+      rewoundFromSessionId: previousSessionId ?? previousMeta?.rewoundFromSessionId,
       pendingSummary: opts.pendingSummary,
     });
   }, []);
@@ -115,6 +117,9 @@ export function useRewind() {
     const state = useChatStore.getState().getTab(tid);
     if (!state) return false;
 
+    // 工作目录在开始时取定：回退途中切到别的项目，不能去恢复那个项目的文件
+    const cwd = useSettingsStore.getState().workingDirectory;
+
     // Guard: validate turn index
     if (turn.startMsgIdx < 0 || turn.startMsgIdx > state.messages.length) {
       console.error('[useRewind] Invalid turn startMsgIdx:', turn.startMsgIdx);
@@ -127,13 +132,21 @@ export function useRewind() {
     // 最后一轮刚发出时 CLI 可能还没回显记录 uuid（进程启动中、回显未到），
     // 这时改为先结束进程，再按会话文件的末尾定位，见 resolveResumeAtForLatest
     let locateLatestAfterKill: (() => Promise<string | null>) | undefined;
-    const oldCliSessionId = state.sessionMeta.sessionId;
-    if (action !== 'restore_code' && oldCliSessionId && !oldCliSessionId.startsWith('desk_')) {
+    const pending = pendingRewindOf(state.sessionMeta);
+    const allTurns = parseTurns(state.messages);
+    const latestTurn = allTurns[allTurns.length - 1];
+    const oldCliSessionId = pending
+      ? (pending.resumeAt ? pending.id : undefined)
+      : state.sessionMeta.sessionId;
+    if (action !== 'restore_code' && pending && latestTurn?.userMessageId === turn.userMessageId && !hasRecordUuid(turn)) {
+      // 回退后重发的这条消息还没进入任何会话（没有记录 uuid），回退点不变；
+      // 有 uuid 的是回退前就有的旧消息（连续回退），照常重新定位
+      resumeAt = pending.resumeAt ?? null;
+    } else if (action !== 'restore_code' && oldCliSessionId && !oldCliSessionId.startsWith('desk_')) {
       try {
         resumeAt = await resolveResumeAt(oldCliSessionId, recordUuidOf(turn));
       } catch (err) {
-        const allTurns = parseTurns(state.messages);
-        const isLatest = allTurns[allTurns.length - 1]?.userMessageId === turn.userMessageId;
+        const isLatest = latestTurn?.userMessageId === turn.userMessageId;
         const prev = allTurns[allTurns.length - 2];
         let prevUuid: string | null = null;
         try {
@@ -154,7 +167,7 @@ export function useRewind() {
     let fileRestoreOk = false;
     if (needsFileRestore && turn.checkpointUuid) {
       try {
-        fileRestoreOk = await restoreFilesViaCheckpoint(turn, state);
+        fileRestoreOk = await restoreFilesViaCheckpoint(turn, state, cwd);
       } catch { /* handled below */ }
     }
 
@@ -164,6 +177,9 @@ export function useRewind() {
     } catch (err) {
       console.warn('[useRewind] Failed to kill process:', err);
     }
+
+    // 进程已结束，没确认的分叉不会再建立：恢复原会话 ID，供下面的重置沿用
+    restorePendingFork(tid);
 
     if (locateLatestAfterKill) {
       try {
@@ -178,7 +194,12 @@ export function useRewind() {
     }
 
     // Grab original text before truncating (or the edited replacement, if provided)
-    const originalUserText = overrideText ?? (state.messages[turn.startMsgIdx]?.content || '');
+    const turnText = overrideText ?? (state.messages[turn.startMsgIdx]?.content || '');
+    // 等待 CLI 处理的排队消息随进程一起没了，一并放回输入框
+    const queued = useChatStore.getState().getTab(tid)?.pendingUserMessages ?? [];
+    const originalUserText = [turnText, ...queued.map((p) => p.message?.sendContext?.rawInput ?? p.text)].join('\n\n');
+    if (queued.length > 0) useChatStore.getState().clearPendingMessages(tid);
+    useChatStore.getState().setSessionMeta(tid, { awaitingQueuedTurn: undefined });
 
     try {
       switch (action) {

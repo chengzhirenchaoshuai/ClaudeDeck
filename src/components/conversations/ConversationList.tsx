@@ -5,6 +5,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useFileStore } from '../../stores/fileStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { bridge, isRemotePath, SessionListItem, onCliSessionsChanged } from '../../lib/tauri-bridge';
+import { isSessionLocked } from '../../lib/rewind-lock';
 import { applyDiskSession, syncSession } from '../../lib/session-sync';
 import { startReconnect } from '../../hooks/stream/reconnect';
 import { disposableListen } from '../../lib/disposable-listen';
@@ -374,6 +375,11 @@ export function ConversationList() {
 
   // --- Delete handlers ---
   const executeDelete = useCallback(async (sessionId: string, sessionPath: string) => {
+    // 回退、切换新会话期间要读写这个会话的文件，不能删
+    if (isSessionLocked(sessionId)) {
+      showToast(t('rewind.locked'), 'info');
+      return;
+    }
     try {
       if (sessionPath) {
         await bridge.deleteSession(sessionId, sessionPath);
@@ -529,13 +535,28 @@ export function ConversationList() {
     persistPinned(next);
   }, [pinnedSessions, persistPinned]);
 
+  // 回退换成新会话后，置顶跟着新会话走
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { from, to } = (e as CustomEvent<{ from: string; to: string }>).detail;
+      if (!pinnedSessions.has(from)) return;
+      persistPinned(new Set([...pinnedSessions].map((id) => (id === from ? to : id))));
+    };
+    window.addEventListener('claudedeck:session-forked', handler);
+    return () => window.removeEventListener('claudedeck:session-forked', handler);
+  }, [pinnedSessions, persistPinned]);
+
   const handleToggleArchive = useCallback((session: SessionListItem) => {
+    if (isSessionLocked(session.id)) {
+      showToast(t('rewind.locked'), 'info');
+      return;
+    }
     const next = new Set(archivedSessions);
     if (next.has(session.id)) next.delete(session.id);
     else next.add(session.id);
     persistArchived(next);
     pushArchivedToRemote([session], next);
-  }, [archivedSessions, persistArchived, pushArchivedToRemote]);
+  }, [archivedSessions, persistArchived, pushArchivedToRemote, t]);
 
   // Build flat list of visible session IDs for shift+click range selection
   const flatSessionIds = useMemo(() => {

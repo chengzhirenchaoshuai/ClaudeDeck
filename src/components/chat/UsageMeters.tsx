@@ -5,6 +5,7 @@ import { useSettingsStore, getAutoCompactThreshold } from '../../stores/settings
 import { getContextUsedTokens } from '../../lib/context-usage';
 import { buildCompactCommand } from '../../lib/compact-command';
 import { useRateLimitsStore, type RateLimitWindow } from '../../stores/rateLimitsStore';
+import { useIsSessionLocked } from '../../lib/rewind-lock';
 import { bridge } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
 import { displayProviderModelName } from '../../lib/deepseek-models';
@@ -32,7 +33,9 @@ export function ContextMeter({ sessionMeta, tabId, sessionStatus }: {
   const available = Math.max(0, contextWindow - used);
   const percent = Math.min(100, Math.round((used / contextWindow) * 100));
   const thresholdPercent = Math.min(100, Math.round((compactThreshold / contextWindow) * 100));
-  const isBusy = sessionStatus === 'running';
+  // 回退、切换新会话期间也不能压缩
+  const locked = useIsSessionLocked(tabId);
+  const isBusy = sessionStatus === 'running' || locked;
   const hasLiveProcess = Boolean(sessionMeta.stdinId);
   const [confirmOpen, setConfirmOpen] = useState(false);
   // 没有运行中的进程时（历史会话），只要是有内容的真实会话，也可以压缩：

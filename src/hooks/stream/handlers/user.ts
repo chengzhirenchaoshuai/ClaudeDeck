@@ -1,6 +1,7 @@
 // user 消息：记录回溯用的 checkpoint UUID，并把工具结果回填到对应的工具卡。
 import { useChatStore } from '../../../stores/chatStore';
 import { toolResultText, type UserMessage } from '../../../lib/stream-message';
+import { isInterruptMarker } from '../../../lib/interrupt-marker';
 import { type StreamContext } from '../context';
 import { updateLatestCompactNotice } from '../../../lib/compact-notice';
 import { classifyToolResult } from '../../../lib/tool-result-status';
@@ -30,11 +31,13 @@ export function handleUserMessage(ctx: StreamContext, msg: UserMessage): void {
   // Only store from genuine user-input messages, NOT tool-result messages.
   // Tool-result user messages have content with tool_result blocks and their
   // UUIDs don't match the file-history-snapshot messageId used by --rewind-files.
+  // 中断标记、系统注入的消息、子代理的提示词也不是用户输入，盖掉真正的 UUID 会让回退定位到错误的位置。
   {
     const content = msg.message?.content;
     const isToolResult = Array.isArray(content)
       && content.some((b) => b.type === 'tool_result');
-    if (msg.uuid && !isToolResult) {
+    const isUserInput = !isToolResult && !msg.isSynthetic && !msg.parent_tool_use_id && !isInterruptMarker(content);
+    if (msg.uuid && isUserInput) {
       const allMsgs = useChatStore.getState().getTab(tabId)?.messages ?? [];
       for (let i = allMsgs.length - 1; i >= 0; i--) {
         if (allMsgs[i].role === 'user') {

@@ -6,6 +6,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useCommandStore } from '../../stores/commandStore';
 import { bridge } from '../../lib/tauri-bridge';
+import { isSessionLocked } from '../../lib/rewind-lock';
 import { releaseStreamListener } from '../../lib/stream-listeners';
 import { useT } from '../../lib/i18n';
 import { showToast } from '../shared/Toast';
@@ -81,7 +82,7 @@ export function useInputBarEvents({
   // 计划审阅卡点“执行”或空输入框按 Enter：CLI 已因 ExitPlanMode 退出时，切到代码模式并 --resume 继续
   const handlePlanApprove = useCallback(async () => {
     const tabId = useSessionStore.getState().selectedSessionId;
-    if (!tabId) return;
+    if (!tabId || isSessionLocked(tabId)) return;
     const currentMode = useSettingsStore.getState().sessionMode;
     const tabState = getActiveTabState();
     const meta = tabState.sessionMeta;
@@ -117,6 +118,8 @@ export function useInputBarEvents({
   // 右上角“压缩”按钮、斜杠菜单选 /compact：会话没有运行中的进程时，通过发送 /compact 续接会话并压缩
   useEffect(() => {
     const handler = (e: Event) => {
+      // 回退、切换期间发不出去，别把输入框里的内容换成 /compact
+      if (isSessionLocked(useSessionStore.getState().selectedSessionId)) return;
       const args = (e as CustomEvent<{ args?: string } | undefined>).detail?.args;
       setInputSync(args ? `/compact ${args}` : '/compact');
       requestAnimationFrame(() => {
@@ -139,7 +142,7 @@ export function useInputBarEvents({
     const handler = async (e: Event) => {
       const messageId = (e as CustomEvent<string>).detail;
       const tabId = useSessionStore.getState().selectedSessionId;
-      if (!tabId || !messageId) return;
+      if (!tabId || !messageId || isSessionLocked(tabId)) return;
       const tabState = getActiveTabState();
       const pending = tabState.pendingUserMessages.find((p) => p.message?.id === messageId);
       if (!pending?.message) return;
@@ -179,6 +182,8 @@ export function useInputBarEvents({
     const onTreeFileInline = (e: Event) => {
       const fullPath = (e as CustomEvent<string>).detail;
       if (!fullPath || !textareaRef.current) return;
+      // 回退会回填输入框，这时插入的文件会被盖掉
+      if (isSessionLocked(useSessionStore.getState().selectedSessionId)) return;
       const cwd = useSettingsStore.getState().workingDirectory;
       let displayPath = fullPath;
       if (cwd && fullPath.startsWith(cwd)) {

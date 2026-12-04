@@ -1,5 +1,6 @@
 import { bridge } from './tauri-bridge';
 import { useSessionStore } from '../stores/sessionStore';
+import { isInterruptMarker } from './interrupt-marker';
 import type { Turn } from './turns';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,6 +13,11 @@ export function recordUuidOf(turn: Turn): string {
   const id = turn.checkpointUuid || turn.userMessageId;
   if (!UUID_RE.test(id)) throw new Error('该消息没有可用的记录 ID');
   return id;
+}
+
+/** CLI 是否已记录这一轮的用户消息（能取到记录 uuid） */
+export function hasRecordUuid(turn: Turn): boolean {
+  return UUID_RE.test(turn.checkpointUuid || turn.userMessageId);
 }
 
 /** 在会话列表里找到该会话的 JSONL 路径；还没出现时刷新列表再找（新会话文件可能刚写入） */
@@ -52,15 +58,16 @@ export async function resolveResumeAtForLatest(sessionId: string, prevRecordUuid
   if (!prevRecordUuid) return null;
   const records = (await loadRecords(sessionId)).filter((r) => !r.isSidechain);
   let lastPrompt: Record<string, unknown> | undefined;
-  let lastAssistant: Record<string, unknown> | undefined;
+  let last: Record<string, unknown> | undefined;
   for (const r of records) {
     if (isPromptRecord(r)) lastPrompt = r;
-    else if (r.type === 'assistant') lastAssistant = r;
+    if (r.type === 'user' || r.type === 'assistant') last = r;
   }
   if (!lastPrompt) throw new Error('会话文件里没有用户消息');
   if (lastPrompt.uuid === prevRecordUuid) {
-    if (!lastAssistant) throw new Error('会话文件里没有助手消息');
-    return lastAssistant.uuid as string;
+    const anchor = walkToAssistant(records, { parentUuid: last?.uuid });
+    if (!anchor) throw new Error('会话文件里没有助手消息');
+    return anchor;
   }
   return walkToAssistant(records, lastPrompt);
 }
@@ -69,6 +76,7 @@ export async function resolveResumeAtForLatest(sessionId: string, prevRecordUuid
 function isPromptRecord(r: Record<string, unknown>): boolean {
   if (r.type !== 'user' || r.isMeta || r.isCompactSummary) return false;
   const content = (r.message as { content?: unknown } | undefined)?.content;
+  if (isInterruptMarker(content)) return false;
   if (typeof content === 'string') return true;
   return Array.isArray(content)
     && !content.some((b) => (b as { type?: string } | null)?.type === 'tool_result');
@@ -80,20 +88,51 @@ async function loadRecords(sessionId: string): Promise<Array<Record<string, unkn
   return (await bridge.loadSession(path)) as Array<Record<string, unknown>>;
 }
 
-/** 从某条用户记录沿 parentUuid 往前，找到最近的助手消息；一直找不到返回 null（回到第一轮） */
+/** 助手消息是否有正文或工具调用：同一条回复会拆成多条记录，按 message.id 合起来看 */
+function messageIdsWithOutput(records: Array<Record<string, unknown>>): Set<unknown> {
+  const ids = new Set<unknown>();
+  for (const r of records) {
+    if (r.type === 'assistant' && hasOutput(r)) ids.add((r.message as { id?: unknown }).id);
+  }
+  ids.delete(undefined);
+  return ids;
+}
+
+function hasOutput(r: Record<string, unknown>): boolean {
+  const content = (r.message as { content?: unknown } | undefined)?.content;
+  return !Array.isArray(content)
+    || content.some((b) => !['thinking', 'redacted_thinking'].includes((b as { type?: string } | null)?.type ?? ''));
+}
+
+/**
+ * 从某条用户记录沿 parentUuid 往前，找到最近的助手消息；一直找不到返回 null（回到第一轮）。
+ * 只有思考内容的回复（思考时被终止）不能作为回退点：CLI 加载历史时会丢掉它，
+ * 以它续接会报 No message found 并退出。这时改用它后面的中断标记或前面的用户消息（实测 CLI 都接受）。
+ */
 function walkToAssistant(records: Array<Record<string, unknown>>, start: Record<string, unknown>): string | null {
   const byUuid = new Map<string, Record<string, unknown>>();
   for (const r of records) {
     if (typeof r.uuid === 'string') byUuid.set(r.uuid, r);
   }
 
+  const withOutput = messageIdsWithOutput(records);
+  let nearestUser: string | undefined;
+  let skippedThinking = false;
   const seen = new Set<string>();
   let parent = start.parentUuid;
   while (typeof parent === 'string' && parent && !seen.has(parent)) {
     seen.add(parent);
     const record = byUuid.get(parent);
     if (!record) throw new Error('消息链不完整');
-    if (record.type === 'assistant') return record.uuid as string;
+    if (record.type === 'assistant') {
+      const id = (record.message as { id?: unknown } | undefined)?.id;
+      if (hasOutput(record) || withOutput.has(id)) return record.uuid as string;
+      if (nearestUser) return nearestUser;
+      skippedThinking = true;
+    } else if (record.type === 'user' && !record.isMeta) {
+      if (skippedThinking) return record.uuid as string;
+      nearestUser ??= record.uuid as string;
+    }
     parent = record.parentUuid;
   }
   return null;

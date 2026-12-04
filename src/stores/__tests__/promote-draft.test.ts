@@ -39,6 +39,23 @@ describe('草稿转为真实会话', () => {
     expect(selectedSessionId).toBe(REAL);
   });
 
+  it('回退分叉：远程行换成占位行，本机同 ID 的旧行去掉，刷新不会丢', () => {
+    const OLD = 'old-id';
+    const remote = item(OLD, 'ssh://h/old.jsonl', '', 'h');
+    useSessionStore.setState({
+      sessions: [item(OLD, 'old.jsonl'), remote], remoteSessions: [remote], selectedSessionId: OLD,
+    });
+    useSessionStore.getState().promoteDraft(OLD, REAL, { host: 'h' });
+
+    const { sessions, remoteSessions, selectedSessionId } = useSessionStore.getState();
+    expect(sessions).toMatchObject([{ id: REAL, path: '', host: 'h' }]);
+    expect(remoteSessions).toEqual([]);
+    expect(selectedSessionId).toBe(REAL);
+    // 本机列表先出现同 ID 的行时，远程占位行仍保留；远程列出后才去掉
+    expect(keepPendingDrafts(sessions, [item(REAL, 'new.jsonl')])).toHaveLength(1);
+    expect(keepPendingDrafts(sessions, [item(REAL, 'ssh://h/new.jsonl', '', 'h')])).toHaveLength(0);
+  });
+
   it('文件监听已先把真实会话加进列表时，去掉草稿行而不是产生两条同 ID 的行', () => {
     useSessionStore.setState({
       sessions: [item(DRAFT, ''), item(REAL, 'F:\\x\\350834e4.jsonl', '这个网站是干什么的')],

@@ -4,6 +4,7 @@ import { MODEL_OPTIONS, useSettingsStore } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { bridge, onClaudeStream, onClaudeStderr, onSessionExit, onPermissionRequest } from '../../lib/tauri-bridge';
 import { releaseStreamListener, setStreamListener } from '../../lib/stream-listeners';
+import { restorePendingFork } from '../../lib/pending-fork';
 import { envFingerprint, resolveModelForProvider } from '../../lib/api-provider';
 import { displayProviderModelName } from '../../lib/deepseek-models';
 import type { StreamMessage } from '../../lib/stream-message';
@@ -126,6 +127,8 @@ export async function registerSessionListeners(
     if (!exitTab) return;
     // 只在它仍是该标签页当前进程时处理，避免误清理
     if (exitTab.sessionMeta.stdinId === stdinId) {
+      // 回退后的新会话没确认就退出：恢复原会话，否则会一直停在“切换中”
+      restorePendingFork(exitTabId);
       useChatStore.getState().setSessionMeta(exitTabId, { stdinId: undefined });
       if (exitTab.sessionStatus === 'running') {
         useChatStore.getState().setSessionStatus(exitTabId, 'idle');

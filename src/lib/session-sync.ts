@@ -6,6 +6,7 @@ import { findSessionInEnv, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUsageStore } from '../stores/usageStore';
 import { LOCAL_ENV } from './remote';
+import { isDiskStale } from './rewind-lock';
 import { releaseStreamListener } from './stream-listeners';
 
 /** 每个会话上次同步时的 JSONL 记录数，用于跳过没有变化的重复加载 */
@@ -126,6 +127,9 @@ export async function applyDiskSession(
   const tokenUsage = await bridge.getSessionTokens(sessionId).catch(() => null);
   if (!stillSelected()) return false;
 
+  // 读取期间开始了回退：换掉消息会让回退按旧下标截错位置
+  if (isDiskStale(sessionId)) return false;
+
   const chat = useChatStore.getState();
   const agentStore = useAgentStore.getState();
   chat.clearMessages(sessionId);
@@ -185,7 +189,7 @@ export async function syncSession(
   if (!session || !session.path) return;
   // 已回退（含终止时撤回刚发出的消息）、新分支还没建立：磁盘上仍是旧分支，
   // 被撤回的消息和 CLI 追加的中断记录都还在，不能拿它覆盖界面；手动刷新也一样
-  if (useChatStore.getState().getTab(session.id)?.sessionMeta.rewoundFromSessionId) return;
+  if (isDiskStale(session.id)) return;
   // 远程会话：上一次 ssh 读取还没结束，或刚失败过（主机可能没开），轮询先不重试
   if (isRemotePath(session.path)) {
     if (remoteInFlight.has(session.id)) return;
@@ -206,6 +210,8 @@ export async function syncSession(
     }
     const tab = useChatStore.getState().getTab(session.id);
     if (tab?.sessionStatus === 'running') return;
+    // 上面等待期间可能已开始回退，进程和状态交给回退处理
+    if (isDiskStale(session.id)) return;
     if (appProcess) {
       bridge.killSession(appProcess).catch(() => {});
       releaseStreamListener(appProcess);

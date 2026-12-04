@@ -307,6 +307,53 @@ describe('launchTurn', () => {
     expect(useSessionStore.getState().getTabForStdin(sid)).toBeUndefined();
   });
 
+  describe('回退后的第一次发送', () => {
+    const OLD = 'b6f1c2d4-0000-4000-8000-000000000000';
+    const NEW = 'c7f1c2d4-0000-4000-8000-000000000000';
+    const rewound = () => useChatStore.getState().setSessionMeta(TAB, {
+      sessionId: OLD, rewoundFromSessionId: OLD, resumeAtUuid: 'a1',
+    });
+
+    it('启动之前就登记切换中，从回退点分叉', async () => {
+      rewound();
+      let forkAtStart: unknown;
+      vi.spyOn(bridge, 'startSession').mockImplementation(async () => {
+        forkAtStart = tab().sessionMeta.forkFrom;
+        return { session_id: 'desk_x' } as never;
+      });
+      await launch().done;
+      expect(forkAtStart).toMatchObject({ id: OLD, resumeAt: 'a1' });
+      expect(vi.mocked(bridge.startSession).mock.calls[0][0]).toMatchObject({ resume_session_id: OLD, resume_session_at: 'a1' });
+      expect(tab().sessionMeta.sessionId).toBe(OLD);
+    });
+
+    it('启动失败：恢复原会话和回退点', async () => {
+      rewound();
+      vi.spyOn(bridge, 'startSession').mockRejectedValue('ssh 断开');
+      await launch().done;
+      expect(tab().sessionMeta).toMatchObject({ sessionId: OLD, rewoundFromSessionId: OLD, resumeAtUuid: 'a1' });
+      expect(tab().sessionMeta.forkFrom).toBeUndefined();
+    });
+
+    it('init 先于启动返回：进程信息写到新标签页，保留真实会话 ID', async () => {
+      rewound();
+      vi.spyOn(bridge, 'startSession').mockImplementation(async (p) => {
+        const tabs = new Map(useChatStore.getState().tabs);
+        tabs.set(NEW, { ...tab(), tabId: NEW, sessionMeta: { ...tab().sessionMeta, sessionId: NEW, forkFrom: undefined } });
+        tabs.delete(TAB);
+        useChatStore.setState({ tabs });
+        useSessionStore.getState().registerStdinTab(p.session_id!, NEW);
+        return { session_id: 'desk_x' } as never;
+      });
+      await launch().done;
+      const meta = useChatStore.getState().getTab(NEW)!.sessionMeta;
+      expect(meta.sessionId).toBe(NEW);
+      expect(meta.stdinId).toMatch(/^desk_/);
+      expect(useChatStore.getState().getTab(TAB)).toBeUndefined();
+      useChatStore.getState().removeTab(NEW);
+    });
+  });
+
   it('没有工作目录：报错，不启动', async () => {
     vi.spyOn(bridge, 'startSession');
     await launch({ workingDirectory: '' }).done;

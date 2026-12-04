@@ -4,6 +4,7 @@
 import { useChatStore, generateMessageId } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAgentStore } from '../../stores/agentStore';
+import { isSessionLocked } from '../../lib/rewind-lock';
 import { bridge } from '../../lib/tauri-bridge';
 import { t } from '../../lib/i18n';
 import type { RateLimitInfo } from '../../lib/stream-message';
@@ -62,7 +63,7 @@ function resume(tabId: string): void {
   const tab = store.getTab(tabId);
   // 标签页已关闭、等待提示之后用户自己发过消息、或已经在运行：不自动发送
   if (!w || !tab || tab.messages[tab.messages.length - 1]?.id !== w.noticeId) return;
-  if (tab.sessionStatus === 'running') return;
+  if (tab.sessionStatus === 'running' || isSessionLocked(tabId)) return;
   const stdinId = tab.sessionMeta.stdinId;
   if (!stdinId) {
     store.addMessage(tabId, {

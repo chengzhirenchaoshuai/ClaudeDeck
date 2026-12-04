@@ -41,6 +41,15 @@ describe('handleUserMessage', () => {
       expect(findMsg('u1')?.checkpointUuid).toBeUndefined();
     });
 
+    it('中断标记、系统注入、子代理提示词不覆盖已记下的 UUID', () => {
+      ctx.addMessage({ ...userBubble('u1', '问题'), checkpointUuid: 'cp-1' });
+      const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
+      handleUserMessage(ctx, { type: 'user', uuid: 'x1', message: text('[Request interrupted by user]') });
+      handleUserMessage(ctx, { type: 'user', uuid: 'x2', isSynthetic: true, message: text('通知') });
+      handleUserMessage(ctx, { type: 'user', uuid: 'x3', parent_tool_use_id: 't', message: text('子任务') });
+      expect(findMsg('u1')?.checkpointUuid).toBe('cp-1');
+    });
+
     it('压缩摘要不算用户输入：写进压缩提示，不改 checkpoint', () => {
       ctx.addMessage(userBubble('u1', '继续'));
       ctx.addMessage(createCompactNotice('notice', 3, { trigger: 'auto', preTokens: 100 }));

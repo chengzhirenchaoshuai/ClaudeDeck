@@ -135,6 +135,9 @@ export default {
   'rewind.disabled': '运行中无法回退',
   'rewind.inProgress': '回退中…',
   'rewind.inProgressHint': '正在回退，请稍候…',
+  'rewind.switching': '正在切换新会话…',
+  'rewind.switchingHint': '正在切换到回退后的新会话，请稍候…',
+  'rewind.locked': '回退或切换会话期间不能执行此操作，请稍候',
   'rewind.noCheckpoint': '历史对话无法恢复代码',
 
   // Markdown rich text

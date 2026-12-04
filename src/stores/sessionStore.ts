@@ -237,7 +237,8 @@ interface SessionState {
   touchSession: (id: string, at: number) => void;
   /** Promote a draft session to a real session ID (when CLI returns the actual UUID).
    *  Updates session id, selectedSessionId, stdinToTab mapping, and runningSessions. */
-  promoteDraft: (oldDraftId: string, newRealId: string) => void;
+  /** fork：回退分叉（host 为会话所在主机），旧行的文件属于旧分支，改为等待新文件出现的占位行 */
+  promoteDraft: (oldDraftId: string, newRealId: string, fork?: { host?: string }) => void;
   /** Switch to the previously selected session (Ctrl+Tab) */
   switchToPrevious: () => void;
   /** Load custom previews from backend (called once on init) */
@@ -276,8 +277,22 @@ function sameSessionItem(a: SessionListItem, b: SessionListItem): boolean {
  * 两行同时显示就成了"影子"（列表以 ID 作 React key）。
  */
 export function keepPendingDrafts(sessions: SessionListItem[], listed: SessionListItem[]): SessionListItem[] {
-  const ids = new Set(listed.map((s) => s.id));
-  return sessions.filter((s) => s.path === '' && !ids.has(s.id));
+  // 按“主机 + ID”比较：远程主机就是本机时，本机列表先出现的同 ID 行不能顶掉远程的占位行
+  const keyOf = (s: SessionListItem) => `${s.host ?? ''}|${s.id}`;
+  const keys = new Set(listed.map(keyOf));
+  return sessions.filter((s) => s.path === '' && !keys.has(keyOf(s)));
+}
+
+/**
+ * 回退分叉：旧分支的行换成新会话的占位行（path 为空，列表刷新时保留，直到新文件被列出）。
+ * 同主机上新会话已列出时不再占位；别的主机列表里的同 ID 旧行直接去掉。
+ */
+function replaceForkedRow(sessions: SessionListItem[], oldId: string, newId: string, host?: string): SessionListItem[] {
+  const listed = sessions.some((s) => s.id === newId && s.host === host);
+  return sessions.flatMap((s) => {
+    if (s.id !== oldId) return [s];
+    return s.host === host && !listed ? [{ ...s, id: newId, path: '' }] : [];
+  });
 }
 
 function reuseUnchanged(prev: SessionListItem[], next: SessionListItem[]): SessionListItem[] {
@@ -604,14 +619,15 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     sessions: state.sessions.filter((s) => s.id !== draftId),
   })),
 
-  promoteDraft: (oldDraftId, newRealId) => {
+  promoteDraft: (oldDraftId, newRealId, fork) => {
     saveLastSessionId(newRealId);
     set((state) => {
     // 1) Rename session in the list
     // CLI 写 JSONL 与发出 init 几乎同时：文件监听可能先把磁盘上的真实会话加进列表，
     // 此时再改名会出现两条同 ID 的行（列表以 ID 作 React key，会留下删不掉的"影子"行），
     // 所以真实会话已在列表里时直接去掉草稿行
-    const sessions = state.sessions.some((s) => s.id === newRealId)
+    const sessions = fork ? replaceForkedRow(state.sessions, oldDraftId, newRealId, fork.host)
+      : state.sessions.some((s) => s.id === newRealId)
       ? state.sessions.filter((s) => s.id !== oldDraftId)
       : state.sessions.map((s) => (s.id === oldDraftId ? { ...s, id: newRealId } : s));
 
@@ -655,7 +671,11 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
     saveStdinToTab(stdinToTab);
     useBackgroundTaskStore.getState().renameTab(oldDraftId, newRealId);
-    return { sessions, selectedSessionId, previousSessionId, runningSessions, backgroundTasks, stdinToTab, customPreviews };
+    // 远程列表缓存里也去掉旧分支，否则下次合并列表时旧行又回来、占用新会话的位置
+    const remoteSessions = fork
+      ? state.remoteSessions.filter((s) => s.id !== oldDraftId)
+      : state.remoteSessions;
+    return { sessions, remoteSessions, selectedSessionId, previousSessionId, runningSessions, backgroundTasks, stdinToTab, customPreviews };
   });
   },
 

@@ -106,9 +106,10 @@ export interface SessionMeta {
   resumeAtUuid?: string;
   /**
    * 回退分叉出的新会话已启动、还没收到 CLI 的真实会话 ID。收到后把标签页、列表行和会话名
-   * 迁移到新 ID，再隐藏被替换的旧分支（id；host 为远程主机，本机为空）。
+   * 迁移到新 ID，再隐藏被替换的旧分支（id；host 为远程主机，本机为空；resumeAt 为这次启动用的回退点，
+   * 启动失败时据此恢复，见 pending-fork.ts）。
    */
-  forkFrom?: { id: string; host?: string };
+  forkFrom?: { id: string; host?: string; resumeAt?: string };
   /** 回退时“总结”生成的摘要，附在下一条消息前发给模型（不显示在气泡里），发送后清除 */
   pendingSummary?: string;
   /**
@@ -732,7 +733,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     // #27/#30 safety net: if tab has zero messages but this is a persisted session
     // (has a disk path), treat as cache miss so the caller falls back to disk load.
     // 页面刷新后重新接上进程的标签页也一样：内存里只有刷新后新到的消息，要从磁盘加载完整历史
-    if ((tab.messages.length === 0 && !tab.isStreaming && !tab.partialText) || tab.sessionMeta.reloadFromDisk) {
+    // 已回退（可能退到第一轮、消息为空）或正在切换新会话：磁盘上是旧分支，不能重载
+    const rewound = !!tab.sessionMeta.rewoundFromSessionId || !!tab.sessionMeta.forkFrom;
+    if (!rewound && ((tab.messages.length === 0 && !tab.isStreaming && !tab.partialText) || tab.sessionMeta.reloadFromDisk)) {
       const session = useSessionStore.getState().sessions.find((s) => s.id === tabId);
       if (session?.path) {
         // 重建为空白 tab，但保留用户还没发送的草稿和待上传附件——

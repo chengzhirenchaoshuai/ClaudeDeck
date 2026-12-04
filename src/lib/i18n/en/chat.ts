@@ -136,6 +136,9 @@ export default {
   'rewind.disabled': 'Cannot rewind while running',
   'rewind.inProgress': 'Rewinding…',
   'rewind.inProgressHint': 'Rewinding, please wait…',
+  'rewind.switching': 'Switching…',
+  'rewind.switchingHint': 'Switching to the new session after the rewind, please wait…',
+  'rewind.locked': 'Not available while rewinding or switching sessions, please wait',
   'rewind.noCheckpoint': 'Code restore unavailable for historical conversations',
 
   // Markdown rich text

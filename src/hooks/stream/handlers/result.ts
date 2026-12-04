@@ -16,6 +16,7 @@ import { persistTokenState } from '../token-state';
 import { commitPartialText } from '../buffer';
 import { scheduleUsageLimitResume, takeRejectedResetsAt } from '../usage-limit-resume';
 import { type StreamContext } from '../context';
+import { isRewinding } from '../../../lib/rewind-lock';
 import { takeUserInterrupt } from '../../../lib/interrupt-turn';
 
 export function handleResultMessage(ctx: StreamContext, msg: ResultMessage): void {
@@ -38,6 +39,14 @@ export function handleResultMessage(ctx: StreamContext, msg: ResultMessage): voi
   clearPartial();
   // 本轮记下的额度恢复时间只属于本轮，先取出，免得留到下一轮
   const limitResetsAt = takeRejectedResetsAt(tabId);
+
+  // 回退进行中：进程马上要被结束，只收尾，不能再自动重试、压缩或发送排队的消息
+  if (isRewinding(tabId)) {
+    takeUserInterrupt(tabId, msgStdinId);
+    completePendingCommand(ctx, msg);
+    finalizeTurn(ctx, msg, 'completed');
+    return;
+  }
 
   // 用户主动中断（终止按钮 / 中断当前回合）：CLI 回 error_during_execution，按正常结束收尾，
   // 不走重试、计划模式重启、自动压缩、额度续跑这些针对失败的处理，状态也不显示成出错

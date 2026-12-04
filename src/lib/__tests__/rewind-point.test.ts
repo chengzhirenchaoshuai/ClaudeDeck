@@ -54,6 +54,36 @@ describe('回退点定位', () => {
     expect(await resolveResumeAtForLatest(SID, U1)).toBe('a2');
   });
 
+  // 思考时被终止：U2 → 只有思考的回复 → 中断标记
+  const interrupted = [
+    ...base,
+    { type: 'user', uuid: U2, parentUuid: 'a2', message: { content: '第二条' } },
+    { type: 'assistant', uuid: 'a3', parentUuid: U2, message: { id: 'm3', content: [{ type: 'thinking' }] } },
+    { type: 'user', uuid: 'stop', parentUuid: 'a3', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } },
+  ];
+
+  it('只有思考的回复不作为回退点，改用中断标记', async () => {
+    load.mockResolvedValue([...interrupted, { type: 'user', uuid: 'u3', parentUuid: 'stop', message: { content: '第三条' } }]);
+    expect(await resolveResumeAt(SID, 'u3')).toBe('stop');
+    expect(await resolveResumeAt(SID, U2)).toBe('a2');
+  });
+
+  it('中断标记不算用户输入', async () => {
+    load.mockResolvedValue(interrupted);
+    expect(await resolveResumeAtForLatest(SID, U1)).toBe('a2');
+    expect(await resolveResumeAtForLatest(SID, U2)).toBe('stop');
+  });
+
+  it('思考与正文拆成两条记录时照常可用', async () => {
+    load.mockResolvedValue([
+      { type: 'user', uuid: U1, parentUuid: null, message: { content: '一' } },
+      { type: 'assistant', uuid: 't', parentUuid: U1, message: { id: 'm', content: [{ type: 'thinking' }] } },
+      { type: 'assistant', uuid: 'x', parentUuid: 't', message: { id: 'm', content: [{ type: 'text' }] } },
+      { type: 'user', uuid: U2, parentUuid: 't', message: { content: '二' } },
+    ]);
+    expect(await resolveResumeAt(SID, U2)).toBe('t');
+  });
+
   it('没有上一轮：直接开新会话，不读文件', async () => {
     expect(await resolveResumeAtForLatest(SID, null)).toBeNull();
     expect(load).not.toHaveBeenCalled();

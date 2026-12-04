@@ -9,6 +9,7 @@ import { releaseStreamListener } from '../../lib/stream-listeners';
 import { findWithdrawableTurn, type Turn } from '../../lib/turns';
 import { interruptTurn } from '../../lib/interrupt-turn';
 import { t } from '../../lib/i18n';
+import { abortPendingFork } from '../../lib/pending-fork';
 import { isRewinding } from '../../lib/rewind-lock';
 import type { RewindAction } from '../../hooks/useRewind';
 
@@ -55,6 +56,11 @@ export async function stopCurrentSession({ spawning, executeRewind, restoreSendE
       restoreSendExtras(tabId, lastMessage);
       return;
     }
+  }
+  // 回退后的新会话还没确认：不能只中断（会一直停在切换中），放弃这次分叉并恢复原会话
+  if (tabId && useChatStore.getState().getTab(tabId)?.sessionMeta.forkFrom) {
+    await abortPendingFork(tabId, sid);
+    return;
   }
   // 回合进行中、进程已就绪：只中断这一轮
   // （撤回失败时进程可能已被结束，stdinId 不再是原来的就不中断）

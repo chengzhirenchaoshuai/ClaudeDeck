@@ -2,6 +2,7 @@
 import { useChatStore, generateMessageId } from '../../../stores/chatStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
+import { restorePendingFork } from '../../../lib/pending-fork';
 import { releaseStreamListener } from '../../../lib/stream-listeners';
 import { t } from '../../../lib/i18n';
 import { formatErrorForUser } from '../errors';
@@ -17,6 +18,9 @@ export function handleProcessExit(ctx: StreamContext, msg: ProcessExitMessage): 
   commitPartialText(tabId, msgStdinId);
   clearPartial();
   console.log('[ClaudeDeck:session] process_exit received', { stdinId: msg.__stdinId });
+  // 回退分叉的新会话没建成就退出了：恢复原会话，下次发送重新分叉
+  const currentStdinId = useChatStore.getState().getTab(tabId)?.sessionMeta.stdinId;
+  if (!currentStdinId || currentStdinId === msgStdinId) restorePendingFork(tabId);
   // 进程退出后它的后台任务不再被跟踪（CLI 也不会再发 background_tasks_changed），清零
   useSessionStore.getState().setBackgroundTasks(tabId, 0);
   useBackgroundTaskStore.getState().endAll(tabId);
