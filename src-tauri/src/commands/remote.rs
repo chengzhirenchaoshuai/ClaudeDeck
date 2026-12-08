@@ -226,7 +226,12 @@ pub async fn run_remote(
 /// 经 ssh 运行 PowerShell 时通常没有控制台，脚本里设置 [Console]::OutputEncoding 会静默失败，
 /// 输出退回系统 OEM 代码页（中文系统是 GBK），本端按 UTF-8 解码就会全部乱码。
 /// 输出纯 ASCII 后，与任何编码设置都无关。
+///
+/// 开头关掉进度输出：模块分析缓存重建后，第一次用到 Test-Path、Join-Path 这类需要自动加载
+/// 模块的 cmdlet 时，PowerShell 会把“准备首次使用模块”的进度记录以 CLIXML 写到 stderr，
+/// 本端读到的是一串不可读的 XML；实测出现这种输出时 ssh 会话还常常迟迟不退出。
 const PS_ASCII_HELPER: &str = r#"
+$ProgressPreference = 'SilentlyContinue'
 function Out-AsciiJson($json) {
   [regex]::Replace([string]$json, '[^\x00-\x7F]', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) ('\u{0:x4}' -f [int][char]$m.Value) })
 }
@@ -1292,8 +1297,7 @@ async fn remote_paths_exist_batch(host: &RemoteHost, paths: &[String]) -> Result
         .map(|p| p.replace('/', "\\").replace(['\r', '\n'], ""))
         .collect();
     // 输出一串 0/1，第 i 位对应第 i 条路径；非法路径 Exists 返回 false，不抛异常。
-    // 只用 .NET 方法、不用 Test-Path / ConvertFrom-Json 等 cmdlet：实测经 ssh 首次自动加载
-    // 模块时会输出进度记录，ssh 会话要等到超时才退出
+    // 只用 .NET 方法：不触发模块自动加载，启动快，也不会输出“首次使用模块”的进度记录
     let script = format!(
         "$list = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')).Split([char]10); \
          $out = foreach ($p in $list) {{ if ([System.IO.File]::Exists($p) -or [System.IO.Directory]::Exists($p)) {{ '1' }} else {{ '0' }} }}; \
