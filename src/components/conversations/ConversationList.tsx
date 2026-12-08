@@ -628,11 +628,11 @@ export function ConversationList() {
     const next = new Set(archivedSessions);
     for (const id of selectedIds) next.add(id);
     persistArchived(next);
-    // 批量归档涉及到的远程会话，按主机各推一次改动
-    pushArchivedToRemote(remoteSessionsList.filter((s) => selectedIds.has(s.id)), next);
+    // 批量归档涉及到的会话（含远程列表里同 ID 的），按主机各推一次改动
+    pushArchivedToRemote(sessions.filter((s) => selectedIds.has(s.id)), next);
     setSelectedIds(new Set());
     setMultiSelect(false);
-  }, [selectedIds, archivedSessions, persistArchived, pushArchivedToRemote, remoteSessionsList]);
+  }, [selectedIds, archivedSessions, persistArchived, pushArchivedToRemote, sessions]);
 
   const handleRename = useCallback((sessionId: string, newName: string) => {
     setCustomPreview(sessionId, newName);

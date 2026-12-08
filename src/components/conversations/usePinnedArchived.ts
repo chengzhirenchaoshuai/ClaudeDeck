@@ -85,17 +85,22 @@ export function usePinnedArchived(remoteHosts: RemoteHost[], remoteSessionsList:
     return () => { cancelled = true; };
   }, [remoteHosts, remoteSessionsList]);
 
-  // 归档/取消归档远程会话时，把这些改动并进各自主机的归档文件（只发改动项，失败会记下补推）
+  // 归档/取消归档时，把这些改动并进各自主机的归档文件（只发改动项，失败会记下补推）。
+  // 归档状态只按会话 ID 记，同一个 ID 可能同时出现在本地和远程列表里（远程主机指向
+  // 本机自己、共用同一个 CLI 配置目录时就是这样），所以凡是远程列表里有同 ID 会话的
+  // 主机都要推，否则下次拉取远端归档文件时会把本机刚改的状态盖回去。
   const pushArchivedToRemote = useCallback((sessions: SessionListItem[], archivedIds: Set<string>) => {
+    const ids = new Set(sessions.map((s) => s.id));
+    const targets = [...sessions, ...remoteSessionsList.filter((s) => ids.has(s.id))];
     const byHost = new Map<string, Record<string, boolean>>();
-    for (const s of sessions) {
+    for (const s of targets) {
       if (!s.host) continue;
       byHost.set(s.host, { ...byHost.get(s.host), [s.id]: archivedIds.has(s.id) });
     }
     for (const [hostId, patch] of byHost) {
       void useSessionStore.getState().pushRemoteArchive(hostId, patch);
     }
-  }, []);
+  }, [remoteSessionsList]);
 
   // Load pinned/archived from backend on init
   useEffect(() => {
