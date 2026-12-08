@@ -598,6 +598,12 @@ pub async fn load_remote_custom_previews(host_id: String) -> Result<Value, Strin
 #[tauri::command]
 pub async fn merge_remote_custom_previews(host_id: String, patch: Value) -> Result<(), String> {
     let host = find_host(&host_id)?;
+    merge_remote_string_map(&host, REMOTE_NAMES_FILE, &patch, "改名").await
+}
+
+/// 在远端一次 ssh 里把 `patch`（键 → 字符串，空字符串表示删除）并进 CLI 配置目录下的 JSON 对象文件。
+/// 会话改名和项目备注共用。
+async fn merge_remote_string_map(host: &RemoteHost, file: &str, patch: &Value, what: &str) -> Result<(), String> {
     let content = serde_json::to_string(&patch).map_err(|e| format!("序列化失败: {}", e))?;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let b64 = STANDARD.encode(content.as_bytes());
@@ -621,19 +627,33 @@ pub async fn merge_remote_custom_previews(host_id: String, patch: Value) -> Resu
          }}; \
          $json = if ($map.Count -eq 0) {{ '{{}}' }} else {{ $map | ConvertTo-Json -Depth 3 -Compress }}; \
          [System.IO.File]::WriteAllText($p, $json, (New-Object System.Text.UTF8Encoding($false)))",
-        file = REMOTE_NAMES_FILE,
+        file = file,
         b64 = b64,
     );
     let (_, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(20)).await?;
+        run_remote(host, &powershell_command(&script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("写入远端改名文件失败（退出码 {}）", code)
+            format!("写入远端{}文件失败（退出码 {}）", what, code)
         } else {
             stderr.trim().to_string()
         });
     }
     Ok(())
+}
+
+/// 读取远端主机自己保存的项目备注（路径键 → 备注）。文件不存在时返回空对象，不算错误。
+#[tauri::command]
+pub async fn load_remote_project_notes(host_id: String) -> Result<Value, String> {
+    let host = find_host(&host_id)?;
+    read_remote_json_file(&host, crate::commands::sessions::PROJECT_NOTES_FILE, "{}").await
+}
+
+/// 把项目备注的改动并进远端主机自己的备注文件，远程主机是备注的源端（与会话改名一致，只发改动项）。
+#[tauri::command]
+pub async fn merge_remote_project_notes(host_id: String, patch: Value) -> Result<(), String> {
+    let host = find_host(&host_id)?;
+    merge_remote_string_map(&host, crate::commands::sessions::PROJECT_NOTES_FILE, &patch, "项目备注").await
 }
 
 /// 读取远端主机自己保存的归档会话 ID 列表。文件不存在时返回空数组，不算错误。

@@ -258,6 +258,8 @@ interface ProjectContextMenuProps {
   onNewSession: (project: string) => void;
   onDeleteAll: (project: string) => void;
   onPin?: (project: string) => void;
+  /** 设置项目备注（在分组标题上直接编辑） */
+  onEditNote?: (project: string) => void;
   /** 在本机隐藏 / 取消隐藏该项目 */
   onToggleHidden?: (project: string) => void;
   isHidden?: boolean;
@@ -275,6 +277,7 @@ export function ProjectContextMenu({
   onNewSession,
   onDeleteAll,
   onPin,
+  onEditNote,
   onToggleHidden,
   isHidden,
   onOpenInExplorer,
@@ -321,6 +324,20 @@ export function ProjectContextMenu({
         </svg>
         {t('conv.newChat')}
       </button>
+
+      {onEditNote && (
+        <button
+          onClick={() => { onClose(); onEditNote(project); }}
+          className="w-full flex items-center gap-2.5 px-3 py-1.5
+            text-xs text-text-primary hover:bg-bg-secondary transition-smooth"
+        >
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none"
+            stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M11 2l3 3-8 8-3.5 1L3 10.5 11 2z" />
+          </svg>
+          {t('conv.projectNote')}
+        </button>
+      )}
 
       {onPin && (
         <button

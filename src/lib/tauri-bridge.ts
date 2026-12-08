@@ -825,6 +825,14 @@ export const bridge = {
   saveArchivedSessions: (data: string[]) =>
     invoke<void>('save_archived_sessions', { data }).catch(() => {}),
 
+  // 项目备注（保存在各主机 CLI 配置目录的 claudedeck_project_notes.json，只发改动项，空字符串表示删除）
+  loadProjectNotes: () => invoke<Record<string, string>>('load_project_notes'),
+  mergeProjectNotes: (patch: Record<string, string>) => invoke<void>('merge_project_notes', { patch }),
+  loadRemoteProjectNotes: (hostId: string) =>
+    invoke<Record<string, string>>('load_remote_project_notes', { hostId }),
+  mergeRemoteProjectNotes: (hostId: string, patch: Record<string, string>) =>
+    invoke<void>('merge_remote_project_notes', { hostId, patch }),
+
   // 本机隐藏的项目（保存在 <数据目录>/config/hidden_projects.json，只属于本客户端）
   loadHiddenProjects: () =>
     invoke<string[] | null>('load_hidden_projects').catch(() => null),

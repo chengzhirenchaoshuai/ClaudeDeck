@@ -30,6 +30,7 @@ import {
   findContentOnlyMatches,
 } from './session-list-model';
 import { usePinnedArchived } from './usePinnedArchived';
+import { noteFor, useProjectNoteStore } from '../../stores/projectNoteStore';
 
 // --- Context menu types ---
 
@@ -227,11 +228,16 @@ export function ConversationList() {
 
   // Filtered sessions (search + archive)
   const activeEnv = useSettingsStore((s) => s.activeEnv);
+  // 项目备注：替换分组标题里的文件夹名，搜索时也能搜到
+  const projectNotes = useProjectNoteStore((s) => s.notes);
+  const noteOfPath = useCallback((projectPath: string) => noteFor(projectNotes, projectPath), [projectNotes]);
+  const [editingNoteProject, setEditingNoteProject] = useState<string | null>(null);
   const filtered = useMemo(
     () => filterSessions(sessions, {
       activeEnv, showArchived, archivedSessions, searchQuery, displayName, hiddenProjects, showHidden,
+      projectNote: (s) => noteOfPath(s.project || resolveProjectPath(s.projectDir)),
     }),
-    [sessions, searchQuery, displayName, showArchived, archivedSessions, activeEnv, hiddenProjects, showHidden],
+    [sessions, searchQuery, displayName, showArchived, archivedSessions, activeEnv, hiddenProjects, showHidden, noteOfPath],
   );
 
   // 当前环境下实际存在会话的隐藏项目数（隐藏记录里可能有已删光会话的旧项目，不计入）
@@ -665,18 +671,6 @@ export function ConversationList() {
     persistPinned(next);
   }, [pinnedSessions, persistPinned]);
 
-  // 在本机隐藏 / 取消隐藏项目：按项目分组键记录，之后在该项目新建的会话也一并隐藏
-  const handleToggleProjectHidden = useCallback((project: string) => {
-    const next = new Set(hiddenProjects);
-    if (next.has(project)) {
-      next.delete(project);
-    } else {
-      next.add(project);
-      showToast(t('conv.projectHiddenToast').replace('{project}', projectLabel(project)), 'info');
-    }
-    persistHiddenProjects(next);
-  }, [hiddenProjects, persistHiddenProjects, t]);
-
   // Folder operation handlers (resolve projectKey to real path)
   const resolveRealPathFromKey = useCallback((projectKey: string): string => {
     const suffix = projectKey.replace(/^~/, '');
@@ -688,6 +682,30 @@ export function ConversationList() {
     const realPath = match ? (match.project || match.projectDir) : resolveProjectPath(projectKey);
     return realPath;
   }, []);
+
+  /** 项目在列表里显示的名字：有备注用备注，否则用文件夹名 */
+  const projectDisplayName = useCallback(
+    (projectKey: string) => noteOfPath(resolveRealPathFromKey(projectKey)) || projectLabel(projectKey),
+    [noteOfPath, resolveRealPathFromKey],
+  );
+
+  // 在本机隐藏 / 取消隐藏项目：按项目分组键记录，之后在该项目新建的会话也一并隐藏
+  const handleToggleProjectHidden = useCallback((project: string) => {
+    const next = new Set(hiddenProjects);
+    if (next.has(project)) {
+      next.delete(project);
+    } else {
+      next.add(project);
+      showToast(t('conv.projectHiddenToast').replace('{project}', projectDisplayName(project)), 'info');
+    }
+    persistHiddenProjects(next);
+  }, [hiddenProjects, persistHiddenProjects, projectDisplayName, t]);
+
+  const handleProjectNoteDone = useCallback((projectKey: string, note: string | null) => {
+    setEditingNoteProject(null);
+    if (note === null) return;
+    void useProjectNoteStore.getState().setNote(resolveRealPathFromKey(projectKey), note);
+  }, [resolveRealPathFromKey]);
 
   const handleOpenInExplorer = useCallback((projectKey: string) => {
     const realPath = resolveRealPathFromKey(projectKey);
@@ -823,6 +841,8 @@ export function ConversationList() {
         projectGroups.map(([project, items]) => {
           const baseName = projectLabel(project);
           const isDuplicate = projectGroups.filter(([k]) => projectLabel(k) === baseName).length > 1;
+          const realPath = items.find((s) => s.project)?.project || resolveRealPathFromKey(project);
+          const note = noteOfPath(realPath);
           return (
           <div
             key={project}
@@ -833,7 +853,11 @@ export function ConversationList() {
           >
             <SessionGroup
               projectKey={project}
-              projectLabel={projectLabel(project, isDuplicate)}
+              projectLabel={note || projectLabel(project, isDuplicate)}
+              projectTitle={realPath}
+              projectNote={note}
+              editingNote={editingNoteProject === project}
+              onNoteEditDone={(n) => handleProjectNoteDone(project, n)}
               sessions={items}
               isExpanded={isExpanded(project)}
               selectedId={selectedId}
@@ -1028,6 +1052,7 @@ export function ConversationList() {
           onNewSession={handleNewSessionInProject}
           onDeleteAll={handleDeleteAllInProject}
           onPin={handleToggleProjectPin}
+          onEditNote={setEditingNoteProject}
           onOpenInExplorer={projectMenu.project.startsWith('ssh://') ? undefined : handleOpenInExplorer}
           onLoadAll={projectMenu.project.startsWith('ssh://') ? handleLoadAllInProject : undefined}
           isLoadingAll={loadingAllProject === projectMenu.project}
@@ -1067,7 +1092,7 @@ export function ConversationList() {
                   .replace('{project}', t('conv.selected').replace('{n}', String(deleteAllTarget.count)))
               : t('conv.deleteAllConfirm')
                   .replace('{count}', String(deleteAllTarget.count))
-                  .replace('{project}', projectLabel(deleteAllTarget.projectKey))
+                  .replace('{project}', projectDisplayName(deleteAllTarget.projectKey))
           }
           detail={t('conv.deleteAllConfirmDetail')}
           variant="danger"

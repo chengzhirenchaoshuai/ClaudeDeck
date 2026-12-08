@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { bridge, SessionListItem, ContentSearchResult, RemoteHost, type TerminalSessionStatus } from '../lib/tauri-bridge';
 import { useSettingsStore } from './settingsStore';
 import { useBackgroundTaskStore } from './backgroundTaskStore';
+import { useProjectNoteStore } from './projectNoteStore';
 import { showToast } from '../components/shared/Toast';
 import { t } from '../lib/i18n';
 
@@ -415,6 +416,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
           ...remoteSessions,
         ],
       }));
+
+      // 项目备注同样以远程主机为源端，和会话改名一起拉取（不等它完成）
+      void useProjectNoteStore.getState().loadRemote(hosts.map((h) => h.id));
 
       // 远程主机是改名的源端：拉取每台主机自己保存的改名文件，覆盖本地缓存里
       // 对应会话的名字（远程为准），这样在别处改过的名字也能同步过来。

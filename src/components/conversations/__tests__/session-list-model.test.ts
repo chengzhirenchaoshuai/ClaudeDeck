@@ -70,3 +70,14 @@ describe('本机隐藏项目', () => {
     expect(result).toEqual([]);
   });
 });
+
+describe('项目备注参与搜索', () => {
+  it('搜备注能找到该项目下的会话', () => {
+    const sessions = [item('a', 1, 0, 'F:/gauss'), item('b', 2, 0, 'F:/other')];
+    const result = filterSessions(sessions, {
+      activeEnv: 'local', showArchived: false, archivedSessions: new Set(), searchQuery: '客户a',
+      displayName: (s) => s.preview, projectNote: (s) => (s.project === 'F:/gauss' ? '客户A生产' : ''),
+    });
+    expect(result.map((s) => s.id)).toEqual(['a']);
+  });
+});

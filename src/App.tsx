@@ -13,6 +13,7 @@ import { useProviderStore } from './stores/providerStore';
 import type { FontFamily } from './stores/settingsStore';
 import { useFileStore } from './stores/fileStore';
 import { useChatStore, useActiveTab } from './stores/chatStore';
+import { useProjectNoteStore } from './stores/projectNoteStore';
 import { useSessionStore } from './stores/sessionStore';
 import { useAgentStore } from './stores/agentStore';
 import { bridge, onFileChange, isRemotePath, setPermissionAnsweredHook } from './lib/tauri-bridge';
@@ -158,13 +159,17 @@ function App() {
   // Load custom session names and provider config on startup
   useEffect(() => {
     useSessionStore.getState().loadCustomPreviewsFromDisk();
+    void useProjectNoteStore.getState().loadLocal();
     useProviderStore.getState().load();
   }, []);
 
   // 本机会话的备注只在启动时读过一次盘：另开的窗口、或 ssh 过来的别的客户端改了名字，
   // 这个窗口要重启才看得到。窗口重新获得焦点时再读一次（远程会话的名字由刷新列表时拉取）。
   useEffect(() => {
-    const reload = () => { void useSessionStore.getState().loadCustomPreviewsFromDisk(); };
+    const reload = () => {
+      void useSessionStore.getState().loadCustomPreviewsFromDisk();
+      void useProjectNoteStore.getState().loadLocal();
+    };
     window.addEventListener('focus', reload);
     return () => window.removeEventListener('focus', reload);
   }, []);

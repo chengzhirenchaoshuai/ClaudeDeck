@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { SessionListItem } from '../../lib/tauri-bridge';
 import { SessionItem, AwaitingDot } from './SessionItem';
 import { useChatStore } from '../../stores/chatStore';
@@ -10,6 +10,14 @@ const COLLAPSED_LIMIT = 5;
 interface SessionGroupProps {
   projectKey: string;
   projectLabel: string;
+  /** 标题的悬停提示：项目的完整路径 */
+  projectTitle?: string;
+  /** 当前备注（编辑框的初始值） */
+  projectNote?: string;
+  /** 正在编辑备注 */
+  editingNote?: boolean;
+  /** 结束编辑：note 为 null 表示取消 */
+  onNoteEditDone?: (note: string | null) => void;
   sessions: SessionListItem[];
   isExpanded: boolean;
   selectedId: string | null;
@@ -42,6 +50,10 @@ interface SessionGroupProps {
 export function SessionGroup({
   projectKey,
   projectLabel: label,
+  projectTitle,
+  projectNote = '',
+  editingNote,
+  onNoteEditDone,
   sessions,
   isExpanded,
   selectedId,
@@ -80,6 +92,20 @@ export function SessionGroup({
   }, [sessions, pinnedSessions]);
 
   const [showMore, setShowMore] = useState(false);
+  const noteInputRef = useRef<HTMLInputElement>(null);
+  // 失焦和回车都会提交，只认第一次
+  const noteDoneRef = useRef(false);
+  useEffect(() => {
+    if (!editingNote) return;
+    noteDoneRef.current = false;
+    noteInputRef.current?.focus();
+    noteInputRef.current?.select();
+  }, [editingNote]);
+  const finishNote = (note: string | null) => {
+    if (noteDoneRef.current) return;
+    noteDoneRef.current = true;
+    onNoteEditDone?.(note);
+  };
   // 项目里有会话在等用户选择：收起时也要在项目标题上提示
   const hasAwaiting = useChatStore((s) =>
     sessions.some((x) => s.tabs.get(x.id)?.activityStatus.phase === 'awaiting'));
@@ -111,13 +137,14 @@ export function SessionGroup({
     <div className="mb-1">
       {/* Project header */}
       <div
-        onClick={() => onToggleCollapse(projectKey)}
+        onClick={() => { if (!editingNote) onToggleCollapse(projectKey); }}
+        title={projectTitle}
         onContextMenu={(e) => onProjectContextMenu(e, projectKey)}
         className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer
           hover:bg-bg-secondary rounded-lg transition-smooth group"
         role="button"
         tabIndex={0}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onToggleCollapse(projectKey); }}
+        onKeyDown={(e) => { if (!editingNote && (e.key === 'Enter' || e.key === ' ')) onToggleCollapse(projectKey); }}
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none"
           stroke="currentColor" strokeWidth="1.5"
@@ -125,10 +152,29 @@ export function SessionGroup({
             ${isExpanded ? 'rotate-90' : ''}`}>
           <path d="M3 1l4 4-4 4" />
         </svg>
-        <span className={`text-[13px] font-extrabold truncate flex-1 text-left min-w-0
-          ${isHidden ? 'text-text-tertiary' : 'text-text-primary'}`}>
-          {label}
-        </span>
+        {editingNote ? (
+          <input
+            ref={noteInputRef}
+            defaultValue={projectNote}
+            placeholder={t('conv.projectNotePlaceholder')}
+            maxLength={100}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter') finishNote(e.currentTarget.value);
+              else if (e.key === 'Escape') finishNote(null);
+            }}
+            onBlur={(e) => finishNote(e.currentTarget.value)}
+            className="flex-1 min-w-0 px-1.5 py-0.5 text-[13px] font-bold rounded
+              bg-bg-input border border-border-focus text-text-primary outline-none"
+          />
+        ) : (
+          <span className={`text-[13px] font-extrabold truncate flex-1 text-left min-w-0
+            ${isHidden ? 'text-text-tertiary' : 'text-text-primary'}`}>
+            {label}
+          </span>
+        )}
         {isHidden && (
           <svg width="11" height="11" viewBox="0 0 16 16" fill="none"
             stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"

@@ -70,9 +70,11 @@ export function filterSessions(
     hiddenProjects?: Set<string>;
     /** 为 true 时临时显示已隐藏的项目 */
     showHidden?: boolean;
+    /** 会话所属项目的备注（搜索时一并匹配） */
+    projectNote?: (session: SessionListItem) => string;
   },
 ): SessionListItem[] {
-  const { activeEnv, showArchived, archivedSessions, searchQuery, displayName, hiddenProjects, showHidden } = opts;
+  const { activeEnv, showArchived, archivedSessions, searchQuery, displayName, hiddenProjects, showHidden, projectNote } = opts;
   // 本地与远程模式互相隔离：只显示当前环境的会话
   let result = sessions.filter((s) => (activeEnv === 'local' ? !s.host : s.host === activeEnv));
   result = result.filter((s) => !isTempProject(s.project));
@@ -94,7 +96,8 @@ export function filterSessions(
       (s) =>
         displayName(s).toLowerCase().includes(q) ||
         s.preview.toLowerCase().includes(q) ||
-        s.project.toLowerCase().includes(q)
+        s.project.toLowerCase().includes(q) ||
+        !!projectNote?.(s).toLowerCase().includes(q)
     );
   }
 

@@ -1398,6 +1398,57 @@ fn list_recent_projects_blocking() -> Result<Vec<Value>, String> {
     Ok(result)
 }
 
+/// 项目备注文件名：<CLI 配置目录>/claudedeck_project_notes.json，内容为「项目路径键 → 备注」。
+/// 放在 CLI 配置目录而不是应用数据目录：远程客户端经 ssh 读写远端的同名文件，
+/// 远程主机就是本机时，本机项目和远程项目自然共用同一份备注。
+/// 路径键由前端统一换算（斜杠统一为 /、去掉末尾斜杠、转小写），后端只存取。
+pub(crate) const PROJECT_NOTES_FILE: &str = "claudedeck_project_notes.json";
+
+/// 本机的项目备注改动串行执行，避免两个窗口同时「读 → 合并 → 写」互相覆盖
+static PROJECT_NOTES_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+fn read_project_notes(path: &std::path::Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// 读取本机的项目备注；文件不存在时返回空对象。
+#[tauri::command]
+pub(crate) async fn load_project_notes() -> Result<Value, String> {
+    let path = claude_config_dir()?.join(PROJECT_NOTES_FILE);
+    Ok(Value::Object(read_project_notes(&path)))
+}
+
+/// 把改动并进本机的项目备注文件（patch：路径键 → 备注，空字符串表示删除）。
+/// 只合并改动项，不整份覆盖：另一个窗口或远程客户端刚写入的备注不会被抹掉。
+#[tauri::command]
+pub(crate) async fn merge_project_notes(patch: HashMap<String, String>) -> Result<(), String> {
+    let dir = claude_config_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 CLI 配置目录失败: {}", e))?;
+    let path = dir.join(PROJECT_NOTES_FILE);
+    let _guard = PROJECT_NOTES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = read_project_notes(&path);
+    apply_project_notes_patch(&mut map, patch);
+    let content = serde_json::to_string_pretty(&Value::Object(map))
+        .map_err(|e| format!("序列化项目备注失败: {}", e))?;
+    std::fs::write(&path, content).map_err(|e| format!("写入项目备注失败: {}", e))
+}
+
+fn apply_project_notes_patch(map: &mut serde_json::Map<String, Value>, patch: HashMap<String, String>) {
+    for (key, note) in patch {
+        let note = note.trim();
+        if note.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, Value::String(note.to_string()));
+        }
+    }
+}
+
 /// Path to the session-names metadata file (<CLI 配置目录>/tokenicode_session_names.json).
 pub(crate) fn session_names_path() -> Result<std::path::PathBuf, String> {
     Ok(claude_config_dir()?.join("tokenicode_session_names.json"))
@@ -1838,5 +1889,26 @@ mod last_prompt_tests {
         assert_eq!((p.last, p.active_since), (3 * gap * 1000, 3 * gap * 1000));
         drop(f);
         std::fs::remove_file(&path).ok();
+    }
+}
+
+#[cfg(test)]
+mod project_notes_tests {
+    use super::apply_project_notes_patch;
+    use std::collections::HashMap;
+
+    #[test]
+    fn patch_sets_trims_and_removes() {
+        let mut map = serde_json::Map::new();
+        map.insert("f:/a".into(), "旧".into());
+        map.insert("f:/b".into(), "保留".into());
+        let patch = HashMap::from([
+            ("f:/a".to_string(), "  ".to_string()),
+            ("f:/c".to_string(), " 新备注 ".to_string()),
+        ]);
+        apply_project_notes_patch(&mut map, patch);
+        assert!(!map.contains_key("f:/a"));
+        assert_eq!(map["f:/b"], "保留");
+        assert_eq!(map["f:/c"], "新备注");
     }
 }
