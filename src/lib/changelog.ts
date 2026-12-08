@@ -18,6 +18,57 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.8.5',
+    date: '2026-12-08',
+    highlights: {
+      zh: ['项目可设置备注；尚不存在的文件链接弱化显示，相对路径识别更准'],
+      en: ['Projects can have notes; links to files that do not exist yet are dimmed, and relative paths are recognized better'],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: [
+            '项目右键可设置备注代替文件夹名显示，远程项目同步到远程主机',
+            '指向尚不存在文件的链接虚线半透明显示，文件生成后自动恢复',
+          ],
+          en: [
+            'Set a note for a project from its context menu to show instead of the folder name; remote projects sync it to the host',
+            'Links to files that do not exist yet are dashed and dimmed, and return to normal once the file is created',
+          ],
+        },
+      },
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: [
+            '相对路径识别不再限定目录名，找不到时在目录树里按结尾匹配，多个候选可选',
+            '预览 Markdown 时相对路径按文档所在目录解析',
+          ],
+          en: [
+            'Relative paths are no longer limited to known folder names; when missing they are matched by suffix in the file tree, with a picker for multiple matches',
+            'Relative paths in a Markdown preview resolve against the document folder',
+          ],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            '带盘符的路径含括号等符号时不能识别成文件链接',
+            '远程主机指向本机时，本地会话归档后被远程同步撤销',
+            '远程 PowerShell 脚本的进度输出导致 stderr 乱码、ssh 迟迟不退出',
+          ],
+          en: [
+            'Drive-letter paths containing brackets or similar symbols were not recognized as file links',
+            'When the remote host was this machine, archiving a local session was undone by remote sync',
+            'Progress output from remote PowerShell scripts garbled stderr and kept ssh from exiting',
+          ],
+        },
+      },
+    ],
+  },
+  {
     version: '1.8.4',
     date: '2026-12-04',
     highlights: {
