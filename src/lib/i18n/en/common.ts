@@ -35,6 +35,8 @@ export default {
   'md.fileNotInProject': 'Only a file name was given, so it can\'t be located and opened',
   'md.openDirectory': 'Click to open in Explorer',
   'md.pathLineHint': 'Right-click for more actions',
+  'md.pathNotYetExist': "This file doesn't exist yet; the link becomes clickable once it's created",
+  'md.pathStillMissing': "File doesn't exist yet: {path}",
   'window.minimize': 'Minimize',
   'window.maximize': 'Maximize',
   'window.restore': 'Restore Down',

@@ -564,6 +564,7 @@ pub fn run() {
             commands::sessions::get_session_tokens,
             commands::files::read_file_tree,
             commands::files::read_file_content,
+            commands::files::paths_exist,
             commands::files::write_file_content,
             commands::files::write_file_base64,
             commands::files::copy_file,

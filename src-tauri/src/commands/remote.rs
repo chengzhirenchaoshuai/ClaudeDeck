@@ -1240,6 +1240,62 @@ pub fn scp_download_command(uri: &str, local: &std::path::Path) -> Result<Comman
     Ok(cmd)
 }
 
+/// 每次 ssh 查询携带的路径总长上限（UTF-8 字节）。脚本经 -EncodedCommand 传给远端，
+/// 编码后长度约为脚本的 2.7 倍，远端默认 shell 是 cmd 时整条命令不能超过 8191 字符
+const EXIST_BATCH_BYTES: usize = 1000;
+
+/// 批量查询同一台远端主机上的路径是否存在（文件或目录都算）。
+/// 返回值与 `paths`（远端路径，不含 ssh:// 前缀）一一对应。路径太多时分几次 ssh 查询。
+pub async fn remote_paths_exist(host_id: &str, paths: &[String]) -> Result<Vec<bool>, String> {
+    let host = find_host(host_id)?;
+    let mut result = Vec::with_capacity(paths.len());
+    let mut start = 0;
+    while start < paths.len() {
+        // 按 JSON 长度切一批，至少放一条
+        let mut end = start + 1;
+        let mut size = paths[start].len() + 4;
+        while end < paths.len() && size + paths[end].len() + 4 <= EXIST_BATCH_BYTES {
+            size += paths[end].len() + 4;
+            end += 1;
+        }
+        result.extend(remote_paths_exist_batch(&host, &paths[start..end]).await?);
+        start = end;
+    }
+    Ok(result)
+}
+
+async fn remote_paths_exist_batch(host: &RemoteHost, paths: &[String]) -> Result<Vec<bool>, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    // 路径里不会有换行（前端解析时已排除），按换行拼接传过去
+    let list: Vec<String> = paths
+        .iter()
+        .map(|p| p.replace('/', "\\").replace(['\r', '\n'], ""))
+        .collect();
+    // 输出一串 0/1，第 i 位对应第 i 条路径；非法路径 Exists 返回 false，不抛异常。
+    // 只用 .NET 方法、不用 Test-Path / ConvertFrom-Json 等 cmdlet：实测经 ssh 首次自动加载
+    // 模块时会输出进度记录，ssh 会话要等到超时才退出
+    let script = format!(
+        "$list = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')).Split([char]10); \
+         $out = foreach ($p in $list) {{ if ([System.IO.File]::Exists($p) -or [System.IO.Directory]::Exists($p)) {{ '1' }} else {{ '0' }} }}; \
+         'R:' + (@($out) -join '')",
+        b64 = STANDARD.encode(list.join("\n").as_bytes()),
+    );
+    let (stdout, stderr, code) =
+        run_remote(host, &powershell_command(&script), Duration::from_secs(20)).await?;
+    let flags = stdout
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("R:"))
+        .filter(|f| f.len() == paths.len() && f.chars().all(|c| c == '0' || c == '1'))
+        .ok_or_else(|| {
+            if stderr.trim().is_empty() {
+                format!("查询远端文件是否存在失败（退出码 {}）", code)
+            } else {
+                stderr.trim().to_string()
+            }
+        })?;
+    Ok(flags.chars().map(|c| c == '1').collect())
+}
+
 /// 远端文件大小（字节）。是目录或不存在时报错
 pub async fn remote_file_size(uri: &str) -> Result<u64, String> {
     let (host_id, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;

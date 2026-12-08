@@ -14,6 +14,8 @@ import { isLocalSessionFile, toSessionFilePath } from '../../lib/remote';
 import { KNOWN_FILE_EXTENSIONS, isBareFileMissing, parseInlineDirPath, parseInlineFilePath, parsePathListBlock, resolveSessionPath, type PathListLine } from '../../lib/file-path-link';
 import { InlineDirChip } from './InlineDirChip';
 import { handleFileLinkContextMenu } from './FileLinkMenu';
+import { MISSING_PATH_CLASS, openIfExists } from './missing-path';
+import { usePathExists } from '../../stores/pathExistStore';
 import { showToast } from './Toast';
 import { useT } from '../../lib/i18n';
 
@@ -455,12 +457,14 @@ class MarkdownErrorBoundary extends React.Component<
 /**
  * 行内代码里的文件路径，渲染成可点击的文件链接。
  * 只有文件名、而项目根目录里没有这个文件时（例如 Claude 说的是临时目录里的文件）显示成灰色，不可点击。
+ * 其余路径查一下是否存在：不存在（比如“计划会写到 xxx”）时弱化显示，点击先重新确认。
  * 单独做成组件、自己订阅目录树：目录树刷新时只重绘链接本身，不重建整条消息的 Markdown。
  */
 function InlineFileChip({ path, line, base, copyText }: { path: string; line?: number; base: string; copyText: string }) {
   const t = useT();
   const missing = useFileStore((s) => isBareFileMissing(path, base, { rootPath: s.rootPath, nodes: s.tree }));
   const resolved = resolveSessionPath(path, base);
+  const exists = usePathExists(missing ? null : resolved);
   const fileName = (path.split(/[\\/]/).pop() || path) + (line ? `:${line}` : '');
 
   if (missing) {
@@ -482,20 +486,22 @@ function InlineFileChip({ path, line, base, copyText }: { path: string; line?: n
   return (
     <button
       onClick={(e) => {
-        if ((e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(resolved)) {
-          bridge.openWithDefaultApp(resolved);
-        } else {
-          useFileStore.getState().selectFile(resolved);
-        }
+        const external = (e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(resolved);
+        const open = () => {
+          if (external) bridge.openWithDefaultApp(resolved);
+          else useFileStore.getState().selectFile(resolved);
+        };
+        if (exists) open();
+        else void openIfExists(resolved, open);
       }}
       onContextMenu={(e) => handleFileLinkContextMenu(e, resolved)}
-      className="inline-flex max-w-full items-center gap-1 px-1.5 py-0.5 mx-0.5
+      className={`inline-flex max-w-full items-center gap-1 px-1.5 py-0.5 mx-0.5
         bg-accent/10 border border-accent/25 rounded-md
         text-xs text-accent font-medium cursor-pointer
         hover:bg-accent/20 hover:border-accent/40
         transition-all duration-150 select-none
-        align-baseline leading-normal whitespace-nowrap"
-      title={resolved}
+        align-baseline leading-normal whitespace-nowrap ${exists ? '' : MISSING_PATH_CLASS}`}
+      title={exists ? resolved : `${resolved}\n${t('md.pathNotYetExist')}`}
       data-copy-text={copyText}
     >
       <span className="text-[10px]">📄</span>
@@ -526,45 +532,56 @@ function toPathList(codeText: string, lang: string, base: string): PathListItem[
  * 每行悬停时行尾出现预览 / 打开按钮，右键弹出文件链接菜单（复制路径、另存为等）。
  */
 function PathListBlock({ codeText, lines }: { codeText: string; lines: PathListItem[] }) {
-  const t = useT();
-
-  const open = (e: React.MouseEvent, l: PathListItem) => {
-    e.stopPropagation();
-    if (l.kind === 'dir') {
-      bridge.openDirectory(l.resolved).catch((err) => showToast(String(err), 'error'));
-    } else if ((e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally) {
-      bridge.openWithDefaultApp(l.resolved);
-    } else {
-      useFileStore.getState().selectFile(l.resolved);
-    }
-  };
-
   return (
     <div className="relative group my-3">
       <CopyButton text={codeText} />
       <pre className="bg-bg-secondary rounded-xl p-4 border border-border-subtle overflow-x-auto">
         <code>
-          {lines.map((l, i) => (
-            <div
-              key={i}
-              className="group/line flex items-center gap-2 -mx-1.5 px-1.5 rounded
-                hover:bg-accent/10 transition-colors duration-150"
-              onContextMenu={(e) => handleFileLinkContextMenu(e, l.resolved, l.kind === 'dir')}
-              title={`${l.path}\n${t('md.pathLineHint')}`}
-            >
-              <span className="whitespace-pre">{l.path}</span>
-              <button
-                onClick={(e) => open(e, l)}
-                className="flex-shrink-0 px-1.5 rounded text-[10px] font-sans leading-5
-                  text-accent bg-accent/10 border border-accent/25 cursor-pointer select-none
-                  opacity-0 group-hover/line:opacity-100 hover:bg-accent/20 transition-opacity"
-              >
-                {l.kind === 'dir' ? t('files.openInFileManager') : t('files.preview')}
-              </button>
-            </div>
-          ))}
+          {lines.map((l, i) => <PathListRow key={i} line={l} />)}
         </code>
       </pre>
+    </div>
+  );
+}
+
+/** 纯路径清单的一行：路径不存在时文字变淡、按钮改成虚线，点击先重新确认 */
+function PathListRow({ line: l }: { line: PathListItem }) {
+  const t = useT();
+  const exists = usePathExists(l.resolved);
+
+  const onOpen = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const external = (e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally;
+    const open = () => {
+      if (l.kind === 'dir') {
+        bridge.openDirectory(l.resolved).catch((err) => showToast(String(err), 'error'));
+      } else if (external) {
+        bridge.openWithDefaultApp(l.resolved);
+      } else {
+        useFileStore.getState().selectFile(l.resolved);
+      }
+    };
+    if (exists) open();
+    else void openIfExists(l.resolved, open);
+  };
+
+  return (
+    <div
+      className="group/line flex items-center gap-2 -mx-1.5 px-1.5 rounded
+        hover:bg-accent/10 transition-colors duration-150"
+      onContextMenu={(e) => handleFileLinkContextMenu(e, l.resolved, l.kind === 'dir')}
+      title={`${l.path}\n${exists ? t('md.pathLineHint') : t('md.pathNotYetExist')}`}
+    >
+      <span className={`whitespace-pre ${exists ? '' : 'opacity-55'}`}>{l.path}</span>
+      <button
+        onClick={onOpen}
+        className={`flex-shrink-0 px-1.5 rounded text-[10px] font-sans leading-5
+          text-accent bg-accent/10 border border-accent/25 cursor-pointer select-none
+          opacity-0 group-hover/line:opacity-100 hover:bg-accent/20 transition-opacity
+          ${exists ? '' : 'border-dashed'}`}
+      >
+        {l.kind === 'dir' ? t('files.openInFileManager') : t('files.preview')}
+      </button>
     </div>
   );
 }

@@ -282,6 +282,35 @@ pub(crate) async fn check_file_access(path: String) -> Result<bool, String> {
     }
 }
 
+/// 批量查询路径是否存在（会话消息里的文件链接用，文件或目录都算），返回值与 `paths` 一一对应。
+/// 本机直接查；`ssh://` 路径按主机分组，每台主机经 ssh 批量查一次。
+/// 远端查询失败（连不上、超时）时那批路径一律当作存在，界面保持可点击的链接，宁可漏标也不误标。
+#[tauri::command]
+pub(crate) async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>, String> {
+    let mut result = vec![true; paths.len()];
+    // 主机 id → [(原下标, 远端路径)]
+    let mut remote: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for (i, p) in paths.iter().enumerate() {
+        match commands::remote::parse_remote_uri(p) {
+            Some((host, path)) => remote.entry(host).or_default().push((i, path)),
+            None if p.starts_with(commands::remote::REMOTE_SCHEME) => {}
+            None => result[i] = std::path::Path::new(p).exists(),
+        }
+    }
+    let checks = remote.into_iter().map(|(host, items)| async move {
+        let list: Vec<String> = items.iter().map(|(_, p)| p.clone()).collect();
+        (items, commands::remote::remote_paths_exist(&host, &list).await)
+    });
+    for (items, res) in futures_util::future::join_all(checks).await {
+        if let Ok(flags) = res {
+            for ((i, _), exists) in items.iter().zip(flags) {
+                result[*i] = exists;
+            }
+        }
+    }
+    Ok(result)
+}
+
 /// Read a binary file and return it as a base64-encoded data URL.
 /// Used for previewing images, PDFs, and other binary files in the webview.
 /// Limit: 50MB to prevent memory issues.

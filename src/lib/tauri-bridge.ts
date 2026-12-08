@@ -538,6 +538,10 @@ export const bridge = {
   readFileContent: (path: string) =>
     invoke<string>('read_file_content', { path }),
 
+  // 批量查询路径是否存在（本机与 ssh:// 远程路径），返回值与 paths 一一对应；远端查询失败的视为存在
+  pathsExist: (paths: string[]) =>
+    invoke<boolean[]>('paths_exist', { paths }),
+
   writeFileContent: (path: string, content: string) =>
     invoke<void>('write_file_content', { path, content }),
 

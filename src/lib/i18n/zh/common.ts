@@ -34,6 +34,8 @@ export default {
   'md.fileNotInProject': '只有文件名，无法确定位置，不能直接打开',
   'md.openDirectory': '点击在资源管理器中打开',
   'md.pathLineHint': '右键查看更多操作',
+  'md.pathNotYetExist': '文件尚不存在，生成后会自动变为可点击',
+  'md.pathStillMissing': '文件还不存在：{path}',
   'window.minimize': '最小化',
   'window.maximize': '最大化',
   'window.restore': '向下还原',

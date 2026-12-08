@@ -5,6 +5,7 @@ import { isInterruptMarker } from '../../../lib/interrupt-marker';
 import { type StreamContext } from '../context';
 import { updateLatestCompactNotice } from '../../../lib/compact-notice';
 import { classifyToolResult } from '../../../lib/tool-result-status';
+import { maybeRecheckMissingPaths } from '../file-tree-refresh';
 
 export function handleUserMessage(ctx: StreamContext, msg: UserMessage): void {
   const { tabId } = ctx;
@@ -71,6 +72,8 @@ export function handleUserMessage(ctx: StreamContext, msg: UserMessage): void {
       if (block.type === 'tool_result') {
         const resultText = toolResultText(block.content);
         const tuId = block.tool_use_id;
+        // 文件可能刚被写出来：重新确认消息里标成“不存在”的文件链接
+        if (!block.is_error) maybeRecheckMissingPaths(tabId, tuId);
         if (tuId && resultText) {
           const msgs = useChatStore.getState().getTab(tabId)?.messages ?? [];
           const parent = msgs.find((m) => m.id === tuId);

@@ -12,6 +12,8 @@ import { isLocalSessionFile, toSessionFilePath } from '../../lib/remote';
 import { parseInlineDirPath, parseInlineFilePath, resolveSessionPath } from '../../lib/file-path-link';
 import { InlineDirChip } from '../shared/InlineDirChip';
 import { handleFileLinkContextMenu } from '../shared/FileLinkMenu';
+import { MISSING_PATH_CLASS, openIfExists } from '../shared/missing-path';
+import { usePathExists } from '../../stores/pathExistStore';
 import { UserAvatar } from '../shared/UserAvatar';
 import { safeContent, type MessageProps } from './messageShared';
 import { useExportImageStore } from './ExportImageDialog';
@@ -28,38 +30,45 @@ function getFileExt(name: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
+/** 用户消息里的文件链接；文件还不存在时弱化显示，点击先重新确认 */
+function UserFileChip({ path, line, copyText }: { path: string; line?: number; copyText: string }) {
+  const t = useT();
+  const resolved = resolveSessionPath(path, useSettingsStore.getState().workingDirectory || '');
+  const exists = usePathExists(resolved);
+  const fileName = (path.split(/[\\/]/).pop() || path) + (line ? `:${line}` : '');
+  return (
+    <button
+      onClick={(e) => {
+        e.stopPropagation();
+        const external = (e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(resolved);
+        const open = () => {
+          if (external) bridge.openWithDefaultApp(resolved);
+          else useFileStore.getState().selectFile(resolved);
+        };
+        if (exists) open();
+        else void openIfExists(resolved, open);
+      }}
+      onContextMenu={(e) => handleFileLinkContextMenu(e, resolved)}
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5
+        bg-white/15 border border-white/25 rounded-md
+        text-xs font-medium cursor-pointer
+        hover:bg-white/25 hover:border-white/40
+        transition-all duration-150 select-none
+        align-baseline leading-normal whitespace-nowrap inline-block ${exists ? '' : MISSING_PATH_CLASS}`}
+      title={exists ? resolved : `${resolved}\n${t('md.pathNotYetExist')}`}
+      data-copy-text={copyText}
+    >
+      <span className="text-[10px]">📄</span>
+      <span className="max-w-[180px] truncate">{fileName}</span>
+    </button>
+  );
+}
+
 /** Render a single backtick-inner segment: file path → clickable chip, else → inline code */
 function renderCodeSegment(inner: string, key: number): ReactNode {
   const filePath = parseInlineFilePath(inner);
   if (filePath) {
-    const resolved = resolveSessionPath(filePath.path, useSettingsStore.getState().workingDirectory || '');
-    const fileName = (filePath.path.split(/[\\/]/).pop() || filePath.path)
-      + (filePath.line ? `:${filePath.line}` : '');
-    return (
-      <button
-        key={key}
-        onClick={(e) => {
-          e.stopPropagation();
-          if ((e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(resolved)) {
-            bridge.openWithDefaultApp(resolved);
-          } else {
-            useFileStore.getState().selectFile(resolved);
-          }
-        }}
-        onContextMenu={(e) => handleFileLinkContextMenu(e, resolved)}
-        className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5
-          bg-white/15 border border-white/25 rounded-md
-          text-xs font-medium cursor-pointer
-          hover:bg-white/25 hover:border-white/40
-          transition-all duration-150 select-none
-          align-baseline leading-normal whitespace-nowrap inline-block"
-        title={resolved}
-        data-copy-text={inner}
-      >
-        <span className="text-[10px]">📄</span>
-        <span className="max-w-[180px] truncate">{fileName}</span>
-      </button>
-    );
+    return <UserFileChip key={key} path={filePath.path} line={filePath.line} copyText={inner} />;
   }
   // 本机目录路径：点击在资源管理器中打开（远程会话里的路径在远端，不处理）
   const dirPath = parseInlineDirPath(inner);
