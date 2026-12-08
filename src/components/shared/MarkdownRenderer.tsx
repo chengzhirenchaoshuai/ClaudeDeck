@@ -11,10 +11,11 @@ import { bridge } from '../../lib/tauri-bridge';
 import { rehypeKatexFix } from '../../lib/rehype-katex-fix';
 import remarkCjkAutolink from '../../lib/remark-cjk-autolink';
 import { isLocalSessionFile, toSessionFilePath } from '../../lib/remote';
-import { KNOWN_FILE_EXTENSIONS, isBareFileMissing, parseInlineDirPath, parseInlineFilePath, parsePathListBlock, resolveSessionPath, type PathListLine } from '../../lib/file-path-link';
+import { wrapBareFilePaths, parseInlineDirPath, parseInlineFilePath, parseInlineRelativeDirPath, parsePathListBlock, resolveSessionPath, type PathListLine } from '../../lib/file-path-link';
 import { InlineDirChip } from './InlineDirChip';
+import { FileChip } from './FileChip';
 import { handleFileLinkContextMenu } from './FileLinkMenu';
-import { MISSING_PATH_CLASS, openIfExists } from './missing-path';
+import { openIfExists } from './missing-path';
 import { usePathExists } from '../../stores/pathExistStore';
 import { showToast } from './Toast';
 import { useT } from '../../lib/i18n';
@@ -181,52 +182,6 @@ function extractText(node: ReactNode): string {
     return extractText((node as any).props.children);
   }
   return '';
-}
-
-/**
- * Pre-process markdown to wrap bare file paths in backticks so the existing
- * `code` component handler can make them clickable.
- *
- * Only processes text outside fenced code blocks and inline code.
- * Matches absolute paths (/..., C:\..., C:/...), relative (./..., ../...), and
- * common project-relative paths (src/..., lib/..., etc.).
- */
-const BARE_PATH_RE = /(^|[^`\w:@#/\\])((?:[a-zA-Z]:[\\/][\w.@+\\/-]+\.\w{1,10}|(?:\/|\.\.?\/)[\w.@/+-]+\.\w{1,10}|(?:src|lib|components|stores|hooks|utils|tests|__tests__|app|pages|public|assets|styles|config|scripts|docs)\/[\w.@/+-]+\.\w{1,10}))(?![`\w])/g;
-
-/**
- * 正文里的裸目录路径：只认带盘符、以斜杠结尾的（F:\a\b\），不含空格，
- * 后面紧跟空白、标点或行尾。不以斜杠结尾的在正文里很难和普通文字区分，只在行内代码里识别。
- */
-const BARE_DIR_RE = /(^|[^`\w:@#/\\])([a-zA-Z]:[\\/](?:[\p{L}\p{N}_.@+-]+[\\/])*)(?=$|[\s，。、；：！？）》」,;:!?)\]])/gmu;
-
-function wrapBareFilePaths(content: string): string {
-  // Split by fenced code blocks (``` ... ```) — don't touch code blocks
-  const fenced = content.split(/(```[\s\S]*?```)/g);
-  return fenced.map((part, i) => {
-    if (i % 2 === 1) return part; // inside fenced code block
-    // Split by inline code (` ... `) — don't double-wrap
-    const inlined = part.split(/(`[^`\n]+`)/g);
-    return inlined.map((seg, j) => {
-      if (j % 2 === 1) return seg; // inside inline code
-      // Also skip markdown link targets: [text](url)
-      return seg.replace(BARE_PATH_RE, (match, prefix, path, offset, str) => {
-        const pathStart = offset + prefix.length;
-        // Don't wrap if inside a markdown link target: ...](path)
-        if (pathStart > 0 && str[pathStart - 1] === '(') return match;
-        // Don't wrap if preceded by ]( (markdown link)
-        const before = str.slice(Math.max(0, pathStart - 2), pathStart);
-        if (before.endsWith('](')) return match;
-        // TK-323: Only wrap if extension is a known code/config file type
-        const ext = path.split('.').pop()?.toLowerCase();
-        if (!ext || !KNOWN_FILE_EXTENSIONS.has(ext)) return match;
-        return `${prefix}\`${path}\``;
-      }).replace(BARE_DIR_RE, (match, prefix, path, offset, str) => {
-        const before = str.slice(Math.max(0, offset + prefix.length - 2), offset + prefix.length);
-        if (before.endsWith('(')) return match;
-        return `${prefix}\`${path}\``;
-      });
-    }).join('');
-  }).join('');
 }
 
 /* ================================================================
@@ -452,62 +407,6 @@ class MarkdownErrorBoundary extends React.Component<
     }
     return this.props.children;
   }
-}
-
-/**
- * 行内代码里的文件路径，渲染成可点击的文件链接。
- * 只有文件名、而项目根目录里没有这个文件时（例如 Claude 说的是临时目录里的文件）显示成灰色，不可点击。
- * 其余路径查一下是否存在：不存在（比如“计划会写到 xxx”）时弱化显示，点击先重新确认。
- * 单独做成组件、自己订阅目录树：目录树刷新时只重绘链接本身，不重建整条消息的 Markdown。
- */
-function InlineFileChip({ path, line, base, copyText }: { path: string; line?: number; base: string; copyText: string }) {
-  const t = useT();
-  const missing = useFileStore((s) => isBareFileMissing(path, base, { rootPath: s.rootPath, nodes: s.tree }));
-  const resolved = resolveSessionPath(path, base);
-  const exists = usePathExists(missing ? null : resolved);
-  const fileName = (path.split(/[\\/]/).pop() || path) + (line ? `:${line}` : '');
-
-  if (missing) {
-    return (
-      <span
-        className="inline-flex max-w-full items-center gap-1 px-1.5 py-0.5 mx-0.5
-          bg-bg-secondary border border-border-subtle rounded-md
-          text-xs text-text-muted font-medium cursor-default
-          align-baseline leading-normal whitespace-nowrap"
-        title={`${fileName}\n${t('md.fileNotInProject')}`}
-        data-copy-text={copyText}
-      >
-        <span className="text-[10px] opacity-60">📄</span>
-        <span className="min-w-0 truncate">{fileName}</span>
-      </span>
-    );
-  }
-
-  return (
-    <button
-      onClick={(e) => {
-        const external = (e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(resolved);
-        const open = () => {
-          if (external) bridge.openWithDefaultApp(resolved);
-          else useFileStore.getState().selectFile(resolved);
-        };
-        if (exists) open();
-        else void openIfExists(resolved, open);
-      }}
-      onContextMenu={(e) => handleFileLinkContextMenu(e, resolved)}
-      className={`inline-flex max-w-full items-center gap-1 px-1.5 py-0.5 mx-0.5
-        bg-accent/10 border border-accent/25 rounded-md
-        text-xs text-accent font-medium cursor-pointer
-        hover:bg-accent/20 hover:border-accent/40
-        transition-all duration-150 select-none
-        align-baseline leading-normal whitespace-nowrap ${exists ? '' : MISSING_PATH_CLASS}`}
-      title={exists ? resolved : `${resolved}\n${t('md.pathNotYetExist')}`}
-      data-copy-text={copyText}
-    >
-      <span className="text-[10px]">📄</span>
-      <span className="min-w-0 truncate">{fileName}</span>
-    </button>
-  );
 }
 
 /** 不算「标了语言」的代码块语言名：没写语言或写的是纯文本 */
@@ -780,13 +679,12 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, classN
       const text = extractText(children).trim();
       const filePath = parseInlineFilePath(text);
       if (filePath) {
-        return <InlineFileChip path={filePath.path} line={filePath.line} base={resolveBase} copyText={text} />;
+        return <FileChip path={filePath.path} line={filePath.line} base={resolveBase} copyText={text} />;
       }
-      // 本机目录路径：点击在资源管理器中打开（远程会话里的路径在远端，不处理）
-      const dirPath = parseInlineDirPath(text);
-      if (dirPath) {
-        const resolved = resolveSessionPath(dirPath, resolveBase);
-        if (isLocalSessionFile(resolved)) return <InlineDirChip path={resolved} copyText={text} />;
+      // 本机目录路径（绝对，或以斜杠结尾的相对目录）：点击在资源管理器中打开（远程会话里的路径在远端，不处理）
+      const dirPath = parseInlineDirPath(text) ?? parseInlineRelativeDirPath(text);
+      if (dirPath && isLocalSessionFile(resolveSessionPath(dirPath, resolveBase))) {
+        return <InlineDirChip path={dirPath} base={resolveBase} copyText={text} />;
       }
       return <code>{children}</code>;
     },

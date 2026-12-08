@@ -22,6 +22,8 @@ interface MenuState {
   path: string;
   /** 是目录：菜单只给复制路径和在资源管理器中打开 */
   dir?: boolean;
+  /** 相对路径在目录树里匹配到多个时的候选：菜单改为列出候选，点哪个打开哪个 */
+  candidates?: string[];
 }
 
 const useFileLinkMenuStore = create<{ menu: MenuState | null; set: (m: MenuState | null) => void }>((set) => ({
@@ -41,6 +43,20 @@ export function handleFileLinkContextMenu(e: React.MouseEvent, path: string, dir
     return;
   }
   useFileLinkMenuStore.getState().set({ x: e.clientX, y: e.clientY, path, dir });
+}
+
+/** 点击匹配到多个位置的相对路径链接：在点击处弹出候选列表 */
+export function openCandidatesMenu(e: React.MouseEvent, candidates: string[], dir = false) {
+  e.preventDefault();
+  e.stopPropagation();
+  useFileLinkMenuStore.getState().set({ x: e.clientX, y: e.clientY, path: candidates[0], dir, candidates });
+}
+
+/** 候选路径显示成相对项目根目录的形式，太长时由按钮截断 */
+function relativeToRoot(path: string): string {
+  const root = useFileStore.getState().rootPath.replace(/[\\/]+$/, '');
+  const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+  return root && norm(path).startsWith(norm(root) + '/') ? path.slice(root.length + 1) : path;
 }
 
 type Item = { label: string; icon: React.ReactNode; action: () => void } | 'separator';
@@ -92,7 +108,15 @@ export function FileLinkMenuHost() {
       .then(() => showToast(t('files.pathCopied'), 'success'))),
   };
 
-  const items: Item[] = menu.dir ? [
+  const items: Item[] = menu.candidates ? menu.candidates.map((c) => ({
+    label: relativeToRoot(c),
+    icon: menu.dir
+      ? <svg {...ICON}><path d="M2 4h4l2 2h6v7H2V4z" /></svg>
+      : <svg {...ICON}><path d="M4 2h5l3 3v9H4V2z" /><path d="M9 2v3h3" /></svg>,
+    action: run(() => menu.dir
+      ? bridge.openDirectory(c).catch((err) => showToast(String(err), 'error'))
+      : useFileStore.getState().selectFile(c)),
+  })) : menu.dir ? [
     {
       label: t('files.openInFileManager'),
       icon: <svg {...ICON}><path d="M2 4h4l2 2h6v7H2V4z" /></svg>,
@@ -146,6 +170,9 @@ export function FileLinkMenuHost() {
       style={{ left: pos.x || menu.x, top: pos.y || menu.y }}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {menu.candidates && (
+        <div className="px-3 pt-1 pb-1.5 text-[11px] text-text-tertiary">{t('md.pickCandidate')}</div>
+      )}
       {items.map((item, i) =>
         item === 'separator' ? (
           <div key={i} className="my-1 border-t border-border-subtle" />

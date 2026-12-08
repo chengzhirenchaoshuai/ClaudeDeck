@@ -116,20 +116,71 @@ export function resolveSessionPath(path: string, base: string): string {
 
 const normDir = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
+/** 是相对路径（含裸文件名）：不是盘符路径、/ 开头的路径或 ssh:// */
+export function isRelativePath(path: string): boolean {
+  return !/^[a-zA-Z]:[\\/]/.test(path) && !/^[\\/]/.test(path) && !path.startsWith('ssh://');
+}
+
 /**
- * 只有文件名（不含目录）的链接，项目根目录里确实没有这个文件时返回 true。
- * 用文件面板已加载的目录树判断（本机和远程都有），不额外读磁盘或走 ssh；
- * 目录树不是当前项目的、还没加载出来时无法判断，返回 false（照常显示为链接）。
+ * 行内代码里的相对目录：以斜杠结尾、至少两段之一是目录名，如 src/components/、docs\设计\。
+ * 不以斜杠结尾的相对路径和普通单词分不开，不认。
  */
-export function isBareFileMissing(
-  path: string,
+export function parseInlineRelativeDirPath(text: string): string | null {
+  const s = text.trim().replace(/^(["'])(.*)\1$/, '$2');
+  if (!s || s.length > 400 || !/[\\/]$/.test(s) || !isRelativePath(s)) return null;
+  const segs = s.replace(/^(\.\.?[\\/])+/, '').split(/[\\/]/).filter(Boolean);
+  if (segs.length === 0 || !PATH_BODY.test(s)) return null;
+  // 每段至少含一个字母或中文，排除 1/2/ 这种
+  if (!segs.every((seg) => /\p{L}/u.test(seg))) return null;
+  return s;
+}
+
+interface TreeNodeLike {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  children: TreeNodeLike[] | null;
+}
+
+/** 目录树压平后的 [规范化路径, 原路径, 是否目录]，按树对象缓存，树刷新后自动失效 */
+const flatCache = new WeakMap<object, [string, string, boolean][]>();
+function flatten(nodes: TreeNodeLike[]): [string, string, boolean][] {
+  const cached = flatCache.get(nodes);
+  if (cached) return cached;
+  const out: [string, string, boolean][] = [];
+  const walk = (list: TreeNodeLike[]) => {
+    for (const n of list) {
+      out.push([normDir(n.path), n.path, n.is_dir]);
+      if (n.children) walk(n.children);
+    }
+  };
+  walk(nodes);
+  flatCache.set(nodes, out);
+  return out;
+}
+
+/**
+ * 在已加载的目录树里找以这段相对路径结尾的文件（或目录），返回它们的完整路径。
+ * 用于相对路径按项目根目录拼出来不存在时兜底：比如 Claude cd 到子目录后说的 src/a.rs、
+ * 只给了文件名的 plan.md。开头的 ./ ../ 去掉后再比；按段比较，a.ts 不会匹配 xa.ts。
+ * 目录树不是 base 所在项目的（还没加载、或属于别的项目）时返回空。
+ */
+export function findPathsBySuffix(
+  relPath: string,
+  kind: 'file' | 'dir',
   base: string,
-  tree: { rootPath: string; nodes: { name: string; is_dir: boolean }[] },
-): boolean {
-  if (/[\\/]/.test(path) || !base || tree.nodes.length === 0) return false;
-  if (normDir(tree.rootPath) !== normDir(base)) return false;
-  const name = path.toLowerCase();
-  return !tree.nodes.some((n) => !n.is_dir && n.name.toLowerCase() === name);
+  tree: { rootPath: string; nodes: TreeNodeLike[] },
+): string[] {
+  if (!base || !tree.rootPath || tree.nodes.length === 0) return [];
+  const root = normDir(tree.rootPath);
+  const b = normDir(base);
+  if (b !== root && !b.startsWith(root + '/')) return [];
+  const suffix = normDir(relPath).replace(/^(\.\.?\/)+/, '');
+  if (!suffix || suffix.startsWith('/')) return [];
+  const want = kind === 'dir';
+  return flatten(tree.nodes)
+    .filter(([p, , isDir]) => isDir === want && (p === suffix || p.endsWith('/' + suffix)))
+    .map(([, orig]) => orig);
 }
 
 export interface PathListLine {
@@ -163,4 +214,54 @@ export function parsePathListBlock(text: string): PathListLine[] | null {
     result.push({ path: file.path, kind: 'file' });
   }
   return result;
+}
+
+/**
+ * Pre-process markdown to wrap bare file paths in backticks so the existing
+ * `code` component handler can make them clickable.
+ *
+ * Only processes text outside fenced code blocks and inline code.
+ * Matches absolute paths (/..., C:\..., C:/...), relative (./..., ../...), and
+ * 至少带一级目录的相对路径（src-tauri/src/lib.rs、crates\a\b.rs）。扩展名须是已知类型（见下方回调）。
+ * 正文里的路径各段只认 ASCII：中文紧挨着路径很常见（“修改src/a.ts的…”），放开会把前后文字吞进去；
+ * 中文路径需写在反引号里。前一个字符不能是 . ，否则 x.com/a/b.js 这类网址会被截出 com/a/b.js。
+ */
+const BARE_PATH_RE = /(^|[^`\w:@#/\\.])((?:[a-zA-Z]:[\\/][\w.@+\\/-]+\.\w{1,10}|(?:\/|\.\.?\/)[\w.@/+-]+\.\w{1,10}|\.?[\w@+-][\w.@+-]*[\\/][\w.@\\/+-]+\.\w{1,10}))(?![`\w])/g;
+/** 相对路径的第一段像域名（x.com、a.github.io）：多半是没写协议的网址，不当成文件 */
+const DOMAIN_LIKE = /^[\w-]+(\.[\w-]+)+$/;
+
+/**
+ * 正文里的裸目录路径：只认带盘符、以斜杠结尾的（F:\a\b\），不含空格，
+ * 后面紧跟空白、标点或行尾。不以斜杠结尾的在正文里很难和普通文字区分，只在行内代码里识别。
+ */
+const BARE_DIR_RE = /(^|[^`\w:@#/\\])([a-zA-Z]:[\\/](?:[\p{L}\p{N}_.@+-]+[\\/])*)(?=$|[\s，。、；：！？）》」,;:!?)\]])/gmu;
+
+export function wrapBareFilePaths(content: string): string {
+  // Split by fenced code blocks (``` ... ```) — don't touch code blocks
+  const fenced = content.split(/(```[\s\S]*?```)/g);
+  return fenced.map((part, i) => {
+    if (i % 2 === 1) return part; // inside fenced code block
+    // Split by inline code (` ... `) — don't double-wrap
+    const inlined = part.split(/(`[^`\n]+`)/g);
+    return inlined.map((seg, j) => {
+      if (j % 2 === 1) return seg; // inside inline code
+      // Also skip markdown link targets: [text](url)
+      return seg.replace(BARE_PATH_RE, (match, prefix, path, offset, str) => {
+        const pathStart = offset + prefix.length;
+        // Markdown 链接目标 [文字](路径) 不处理；普通括号里的 (src/a.ts) 照常识别
+        const before = str.slice(Math.max(0, pathStart - 2), pathStart);
+        if (before.endsWith('](')) return match;
+        const first = path.split(/[\\/]/)[0];
+        if (isRelativePath(path) && DOMAIN_LIKE.test(first) && /\.[a-z]{2,}$/i.test(first)) return match;
+        // TK-323: Only wrap if extension is a known code/config file type
+        const ext = path.split('.').pop()?.toLowerCase();
+        if (!ext || !KNOWN_FILE_EXTENSIONS.has(ext)) return match;
+        return `${prefix}\`${path}\``;
+      }).replace(BARE_DIR_RE, (match, prefix, path, offset, str) => {
+        const before = str.slice(Math.max(0, offset + prefix.length - 2), offset + prefix.length);
+        if (before.endsWith('(')) return match;
+        return `${prefix}\`${path}\``;
+      });
+    }).join('');
+  }).join('');
 }

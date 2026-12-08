@@ -9,11 +9,10 @@ import { useRewind } from '../../hooks/useRewind';
 import { useIsSessionLocked } from '../../lib/rewind-lock';
 import { useSessionStore } from '../../stores/sessionStore';
 import { isLocalSessionFile, toSessionFilePath } from '../../lib/remote';
-import { parseInlineDirPath, parseInlineFilePath, resolveSessionPath } from '../../lib/file-path-link';
+import { parseInlineDirPath, parseInlineFilePath, parseInlineRelativeDirPath, resolveSessionPath } from '../../lib/file-path-link';
 import { InlineDirChip } from '../shared/InlineDirChip';
 import { handleFileLinkContextMenu } from '../shared/FileLinkMenu';
-import { MISSING_PATH_CLASS, openIfExists } from '../shared/missing-path';
-import { usePathExists } from '../../stores/pathExistStore';
+import { FileChip } from '../shared/FileChip';
 import { UserAvatar } from '../shared/UserAvatar';
 import { safeContent, type MessageProps } from './messageShared';
 import { useExportImageStore } from './ExportImageDialog';
@@ -30,51 +29,16 @@ function getFileExt(name: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
-/** 用户消息里的文件链接；文件还不存在时弱化显示，点击先重新确认 */
-function UserFileChip({ path, line, copyText }: { path: string; line?: number; copyText: string }) {
-  const t = useT();
-  const resolved = resolveSessionPath(path, useSettingsStore.getState().workingDirectory || '');
-  const exists = usePathExists(resolved);
-  const fileName = (path.split(/[\\/]/).pop() || path) + (line ? `:${line}` : '');
-  return (
-    <button
-      onClick={(e) => {
-        e.stopPropagation();
-        const external = (e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(resolved);
-        const open = () => {
-          if (external) bridge.openWithDefaultApp(resolved);
-          else useFileStore.getState().selectFile(resolved);
-        };
-        if (exists) open();
-        else void openIfExists(resolved, open);
-      }}
-      onContextMenu={(e) => handleFileLinkContextMenu(e, resolved)}
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5
-        bg-white/15 border border-white/25 rounded-md
-        text-xs font-medium cursor-pointer
-        hover:bg-white/25 hover:border-white/40
-        transition-all duration-150 select-none
-        align-baseline leading-normal whitespace-nowrap inline-block ${exists ? '' : MISSING_PATH_CLASS}`}
-      title={exists ? resolved : `${resolved}\n${t('md.pathNotYetExist')}`}
-      data-copy-text={copyText}
-    >
-      <span className="text-[10px]">📄</span>
-      <span className="max-w-[180px] truncate">{fileName}</span>
-    </button>
-  );
-}
-
 /** Render a single backtick-inner segment: file path → clickable chip, else → inline code */
-function renderCodeSegment(inner: string, key: number): ReactNode {
+function renderCodeSegment(inner: string, key: number, base: string): ReactNode {
   const filePath = parseInlineFilePath(inner);
   if (filePath) {
-    return <UserFileChip key={key} path={filePath.path} line={filePath.line} copyText={inner} />;
+    return <FileChip key={key} path={filePath.path} line={filePath.line} base={base} copyText={inner} variant="user" />;
   }
-  // 本机目录路径：点击在资源管理器中打开（远程会话里的路径在远端，不处理）
-  const dirPath = parseInlineDirPath(inner);
-  if (dirPath) {
-    const resolved = resolveSessionPath(dirPath, useSettingsStore.getState().workingDirectory || '');
-    if (isLocalSessionFile(resolved)) return <InlineDirChip key={key} path={resolved} copyText={inner} variant="user" />;
+  // 本机目录路径（绝对，或以斜杠结尾的相对目录）：点击在资源管理器中打开（远程会话里的路径在远端，不处理）
+  const dirPath = parseInlineDirPath(inner) ?? parseInlineRelativeDirPath(inner);
+  if (dirPath && isLocalSessionFile(resolveSessionPath(dirPath, base))) {
+    return <InlineDirChip key={key} path={dirPath} base={base} copyText={inner} variant="user" />;
   }
   return (
     <code key={key} className="px-1.5 py-0.5 mx-0.5 rounded-md text-[13px]
@@ -87,7 +51,7 @@ function renderCodeSegment(inner: string, key: number): ReactNode {
 /** Parse backtick-wrapped segments in user text into styled inline code elements.
  *  Handles both single ` and triple ``` (renders as single-line code).
  *  File paths inside backticks become clickable chips. */
-function renderUserContent(text: string): ReactNode {
+function renderUserContent(text: string, base: string): ReactNode {
   // Split on backtick patterns: ```...``` or `...`
   const parts = text.split(/(```[^`]*```|`[^`\n]+`)/g);
   if (parts.length === 1) return text; // no backticks found, return plain string
@@ -96,12 +60,12 @@ function renderUserContent(text: string): ReactNode {
     if (part.startsWith('```') && part.endsWith('```')) {
       const inner = part.slice(3, -3).trim();
       if (!inner) return part;
-      return renderCodeSegment(inner, i);
+      return renderCodeSegment(inner, i, base);
     }
     if (part.startsWith('`') && part.endsWith('`')) {
       const inner = part.slice(1, -1);
       if (!inner) return part;
-      return renderCodeSegment(inner, i);
+      return renderCodeSegment(inner, i, base);
     }
     return part;
   });
@@ -109,6 +73,8 @@ function renderUserContent(text: string): ReactNode {
 
 export function UserMsg({ message }: MessageProps) {
   const t = useT();
+  // 行内路径按当前工作目录解析；订阅它，切换项目后链接跟着更新
+  const workingDirectory = useSettingsStore((s) => s.workingDirectory) || '';
   const [expanded, setExpanded] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState('');
@@ -242,7 +208,7 @@ export function UserMsg({ message }: MessageProps) {
       <div className="max-w-[75%] px-3.5 py-2 rounded-2xl rounded-br-md
         bg-bg-user-msg text-text-inverse
         text-sm leading-6 shadow-md whitespace-pre-wrap">
-        {renderUserContent(displayContent)}
+        {renderUserContent(displayContent, workingDirectory)}
         {!expanded && isLong && (
           <span className="text-white/60">…</span>
         )}

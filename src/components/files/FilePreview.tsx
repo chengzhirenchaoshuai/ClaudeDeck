@@ -650,7 +650,8 @@ export function FilePreview() {
                         </div>
                       </div>
                     )}
-                    <MarkdownRenderer content={body} />
+                    {/* 文档里的相对路径（链接、图片、行内路径）相对于文档自己所在的目录 */}
+                    <MarkdownRenderer content={body} basePath={selectedFile ? selectedFile.replace(/[\\/][^\\/]*$/, '') : undefined} />
                   </>
                 );
               })()}

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { isBareFileMissing, parseInlineDirPath, parseInlineFilePath, parsePathListBlock, resolveSessionPath } from '../file-path-link';
+import { findPathsBySuffix, isRelativePath, parseInlineDirPath, parseInlineFilePath, parseInlineRelativeDirPath, parsePathListBlock, resolveSessionPath, wrapBareFilePaths } from '../file-path-link';
 
 describe('parseInlineFilePath', () => {
   it('识别原先漏掉的路径（例子取自真实会话）', () => {
@@ -75,32 +75,95 @@ describe('resolveSessionPath', () => {
   });
 });
 
-describe('isBareFileMissing', () => {
+describe('findPathsBySuffix', () => {
+  // 本机目录树的节点路径是 Windows 原生写法（反斜杠）；测试里用 / 书写，构造节点时再换成 \
+  const BS = '\\';
+  const root = String.raw`F:\AI\mywork\ClaudeDock`;
+  const full = (rel: string) => `${root}${BS}${rel.split('/').join(BS)}`;
+  type Node = { name: string; path: string; is_dir: boolean; children: Node[] | null };
+  const n = (rel: string, is_dir = false, children: Node[] | null = null): Node => ({
+    name: rel.split('/').pop()!, path: full(rel), is_dir, children,
+  });
+  // 例子取自本项目：src-tauri/src/lib.rs 与 src/lib 同时存在，plan.md 在 docs 下
   const nodes = [
-    { name: 'src', is_dir: true },
-    { name: 'README.md', is_dir: false },
+    n('src', true, [n('src/lib', true, [n('src/lib/remote.ts')]), n('src/App.tsx')]),
+    n('src-tauri', true, [n('src-tauri/src', true, [n('src-tauri/src/lib.rs'), n('src-tauri/src/commands', true, [n('src-tauri/src/commands/files.rs')])])]),
+    n('docs', true, [n('docs/plan.md'), n('docs/old', true, [n('docs/old/plan.md')])]),
+    n('xremote.ts'),
   ];
-  const root = 'F:\\AI\\mywork\\GaussDB';
   const tree = { rootPath: root, nodes };
 
-  it('项目根目录里没有的裸文件名判为缺失（例子取自真实会话：package.json 实际在临时目录）', () => {
-    expect(isBareFileMissing('package.json', root, tree)).toBe(true);
+  it('cd 到子目录后说的相对路径：按结尾匹配到唯一的文件', () => {
+    expect(findPathsBySuffix('src/commands/files.rs', 'file', root, tree)).toEqual([full('src-tauri/src/commands/files.rs')]);
+    expect(findPathsBySuffix(`src${BS}lib.rs`, 'file', root, tree)).toEqual([full('src-tauri/src/lib.rs')]);
+    expect(findPathsBySuffix('./lib/remote.ts', 'file', root, tree)).toEqual([full('src/lib/remote.ts')]);
   });
 
-  it('根目录里有的文件不算缺失，大小写和斜杠写法不影响', () => {
-    expect(isBareFileMissing('readme.md', 'f:/AI/mywork/GaussDB/', tree)).toBe(false);
+  it('按段比较，不会把 xremote.ts 当成 remote.ts', () => {
+    expect(findPathsBySuffix('remote.ts', 'file', root, tree)).toEqual([full('src/lib/remote.ts')]);
   });
 
-  it('带目录的路径、目录树属于别的项目或还没加载时不判断', () => {
-    expect(isBareFileMissing('src/a.ts', root, tree)).toBe(false);
-    expect(isBareFileMissing('src\\a.ts', root, tree)).toBe(false);
-    expect(isBareFileMissing('package.json', 'F:\\AI\\other', tree)).toBe(false);
-    expect(isBareFileMissing('package.json', root, { rootPath: root, nodes: [] })).toBe(false);
+  it('匹配到多个时全部返回；区分文件和目录', () => {
+    expect(findPathsBySuffix('plan.md', 'file', root, tree)).toHaveLength(2);
+    expect(findPathsBySuffix('src/lib', 'dir', root, tree)).toEqual([full('src/lib')]);
+    expect(findPathsBySuffix('src/lib', 'file', root, tree)).toEqual([]);
   });
 
-  it('远程项目同样按目录树判断', () => {
-    const remote = { rootPath: 'ssh://mylocal/F:/AI/mywork/GaussDB', nodes };
-    expect(isBareFileMissing('package.json', 'ssh://mylocal/F:/AI/mywork/GaussDB', remote)).toBe(true);
+  it('base 在项目里的子目录也可以（预览中的 md 文件）；目录树属于别的项目或没加载时不找', () => {
+    expect(findPathsBySuffix('plan.md', 'file', full('docs/old'), tree)).toHaveLength(2);
+    expect(findPathsBySuffix('plan.md', 'file', `${root}Other`, tree)).toEqual([]);
+    expect(findPathsBySuffix('plan.md', 'file', root, { rootPath: root, nodes: [] })).toEqual([]);
+  });
+});
+
+describe('parseInlineRelativeDirPath', () => {
+  it('以斜杠结尾的相对路径是目录', () => {
+    expect(parseInlineRelativeDirPath('src/components/')).toBe('src/components/');
+    expect(parseInlineRelativeDirPath('docs\\设计\\')).toBe('docs\\设计\\');
+    expect(parseInlineRelativeDirPath('./scripts/')).toBe('./scripts/');
+  });
+
+  it('不以斜杠结尾、绝对路径、纯数字和代码不算', () => {
+    for (const s of ['src/components', 'F:\\AI\\', '/usr/bin/', '1/2/', 'a b/', 'https://a.com/', '../']) {
+      expect(parseInlineRelativeDirPath(s), s).toBeNull();
+    }
+  });
+});
+
+describe('isRelativePath', () => {
+  it('盘符、斜杠开头和 ssh:// 不是相对路径', () => {
+    expect(isRelativePath('src/a.ts')).toBe(true);
+    expect(isRelativePath('plan.md')).toBe(true);
+    expect(isRelativePath('../a.md')).toBe(true);
+    expect(isRelativePath(String.raw`F:\a.md`)).toBe(false);
+    expect(isRelativePath('/f/a.md')).toBe(false);
+    expect(isRelativePath('ssh://h/C:/a.md')).toBe(false);
+  });
+});
+
+describe('wrapBareFilePaths', () => {
+  it('正文里带一级以上目录的相对路径都识别，不再限定 src/ docs/ 等目录名', () => {
+    expect(wrapBareFilePaths('改了 src-tauri/src/lib.rs 和 crates/core/a.rs')).toBe('改了 `src-tauri/src/lib.rs` 和 `crates/core/a.rs`');
+    expect(wrapBareFilePaths('见src/App.tsx的第 3 行')).toBe('见`src/App.tsx`的第 3 行');
+    expect(wrapBareFilePaths('(详见 docs/plan.md)')).toBe('(详见 `docs/plan.md`)');
+    expect(wrapBareFilePaths('(docs/plan.md)')).toBe('(`docs/plan.md`)');
+    expect(wrapBareFilePaths('配置在 .github/workflows/ci.yml 里')).toBe('配置在 `.github/workflows/ci.yml` 里');
+    expect(wrapBareFilePaths('版本目录 v1.2/a.ts')).toBe('版本目录 `v1.2/a.ts`');
+  });
+
+  it('网址、链接目标、未知扩展名、反引号和代码块里的不处理', () => {
+    for (const s of [
+      '访问 https://x.com/a/b.js',
+      '看 x.com/a/b.js',
+      '主页 user.github.io/app/main.js',
+      '[说明](docs/plan.md)',
+      '比例 1/2.5',
+      'a/b.unknownext',
+      '`src/a.ts`',
+      '```\nsrc/a.ts\n```',
+    ]) {
+      expect(wrapBareFilePaths(s), s).toBe(s);
+    }
   });
 });
 
