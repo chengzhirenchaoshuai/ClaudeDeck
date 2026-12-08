@@ -26,6 +26,19 @@ describe('parseInlineFilePath', () => {
     expect(parseInlineFilePath('C:/Program Files/app/a b.txt:12')).toEqual({ path: 'C:/Program Files/app/a b.txt', line: 12 });
   });
 
+  it('带盘符的绝对路径可以含中英文括号等符号（例子取自真实会话）', () => {
+    const p = 'F:\\AI\\mywork\\GaussDB\\官方文档\\DRS-26.861.0\\通信矩阵\\HCS Data Replicate Software 26.861.0-LTS 通信矩阵（for DRS轻量化部署形态）01.md';
+    expect(parseInlineFilePath(p)?.path).toBe(p);
+    expect(parseInlineFilePath('C:\\Program Files (x86)\\app\\readme.txt')?.path).toBe('C:\\Program Files (x86)\\app\\readme.txt');
+    expect(parseInlineFilePath('F:\\资料\\【汇总】报告《第2版》.docx')?.path).toBe('F:\\资料\\【汇总】报告《第2版》.docx');
+  });
+
+  it('括号只对带盘符的绝对路径放开，相对路径和代码不受影响', () => {
+    for (const s of ['fn(a.ts)', 'src/(group)/page.tsx', 'C:\\a.exe (参数)', 'C:\\a|b.txt', 'C:\\a?.txt']) {
+      expect(parseInlineFilePath(s), s).toBeNull();
+    }
+  });
+
   it('含空格的命令行和相对路径不算文件', () => {
     for (const s of ['C:\\python.exe run.py', 'C:\\tools\\a.exe --config b.json', 'C:\\a\\b -x c.txt', 'cat a.md', 'npm run x.ts', 'docs/a b.md', '/bin/sh run.sh']) {
       expect(parseInlineFilePath(s), s).toBeNull();
@@ -98,6 +111,8 @@ describe('parseInlineDirPath', () => {
     expect(parseInlineDirPath('C:\\')).toBe('C:\\');
     expect(parseInlineDirPath('/f/AI/mywork/')).toBe('/f/AI/mywork/');
     expect(parseInlineDirPath('F:\\AI\\版本 v1.2\\')).toBe('F:\\AI\\版本 v1.2\\');
+    expect(parseInlineDirPath('F:\\官方文档\\扩容指南（for DRS）\\')).toBe('F:\\官方文档\\扩容指南（for DRS）\\');
+    expect(parseInlineDirPath('C:\\Program Files (x86)')).toBe('C:\\Program Files (x86)');
   });
 
   it('不以斜杠结尾时，最后一段没有扩展名才算目录', () => {

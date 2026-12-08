@@ -19,6 +19,12 @@ export const KNOWN_FILE_EXTENSIONS = new Set([
 
 /** 路径里允许的字符：字母（含中文等）、数字、下划线和 . @ + - 以及两种分隔符 */
 const PATH_BODY = /^[\p{L}\p{N}_.@+\-/\\]+$/u;
+/**
+ * 带盘符的绝对路径额外允许文件名里常见的括号和符号（如 “通信矩阵（for DRS）01.md”、
+ * “Program Files (x86)”）。相对路径不放开，否则 fn(a.ts) 这类代码会被当成文件。
+ * Windows 文件名不允许的 < > : " | ? * 仍然排除。
+ */
+const ABS_PATH_BODY = /^[\p{L}\p{N}\p{M}_.@+\-/\\()（）[\]【】《》「」{}、，,·&'#~=!$%]+$/u;
 /** 结尾的行号：a.ts:12、a.ts:12-30、a.ts:12:5 */
 const LINE_SUFFIX = /:(\d+)(?:[-:]\d+)?$/;
 
@@ -45,8 +51,9 @@ export function parseInlineFilePath(text: string): InlineFilePath | null {
   // 带盘符的绝对路径允许空格（文件夹、文件名常带空格）；相对路径不放开，否则 cat a.md 这类命令会被当成文件。
   // 排除 C:\python.exe run.py、C:\a.exe --x 这类命令行：空格前已出现扩展名，或空格后是选项
   const body = s.replace(/^[a-zA-Z]:/, '');
-  const spaced = /^[a-zA-Z]:[\\/]/.test(s) && !/\.[a-zA-Z0-9]{1,10} |(^| )-/.test(body);
-  if (!PATH_BODY.test(spaced ? body.replace(/ /g, '_') : body)) return null;
+  const drive = /^[a-zA-Z]:[\\/]/.test(s);
+  const spaced = drive && !/\.[a-zA-Z0-9]{1,10} |(^| )-/.test(body);
+  if (!(drive ? ABS_PATH_BODY : PATH_BODY).test(spaced ? body.replace(/ /g, '_') : body)) return null;
   const name = s.split(/[\\/]/).pop() ?? '';
   const dot = name.lastIndexOf('.');
   if (dot <= 0 || dot === name.length - 1) return null;
@@ -72,7 +79,7 @@ export function parseInlineDirPath(text: string): string | null {
   // 盘符根目录（C:\）也算；裸盘符（C:）不算
   if (!body) return null;
   // 带盘符的路径允许空格；排除命令行（空格后是选项）
-  if (/(^| )-/.test(body) || !PATH_BODY.test(body.replace(/ /g, '_'))) return null;
+  if (/(^| )-/.test(body) || !ABS_PATH_BODY.test(body.replace(/ /g, '_'))) return null;
   if (/[\\/]$/.test(body)) return s;
   const name = body.split(/[\\/]/).pop() ?? '';
   // .claude、.git 这类以点开头的也是目录
