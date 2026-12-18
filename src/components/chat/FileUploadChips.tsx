@@ -1,5 +1,7 @@
 import type { FileAttachment } from '../../hooks/useFileAttachments';
 import { useT } from '../../lib/i18n';
+import { toSessionFilePath } from '../../lib/remote';
+import { useLightboxStore } from '../shared/ImageLightbox';
 
 interface FileUploadChipsProps {
   files: FileAttachment[];
@@ -56,13 +58,20 @@ export function FileUploadChips({ files, onRemove, isProcessing, onCancelProcess
             text-xs text-text-muted flex-shrink-0 group
             hover:border-border-focus transition-smooth"
         >
-          {/* Thumbnail or file icon */}
+          {/* Thumbnail or file icon：图片缩略图点开后弹出可缩放的原图 */}
           {file.isImage && file.preview ? (
-            <img
-              src={file.preview}
-              alt={file.name}
-              className="w-5 h-5 rounded object-cover flex-shrink-0"
-            />
+            <button
+              type="button"
+              onClick={() => useLightboxStore.getState().openFile(toSessionFilePath(file.path), file.name)}
+              title={t('msg.clickToEnlarge')}
+              className="flex-shrink-0 rounded cursor-zoom-in hover:ring-1 hover:ring-accent/50 transition-smooth"
+            >
+              <img
+                src={file.preview}
+                alt={file.name}
+                className="w-5 h-5 rounded object-cover"
+              />
+            </button>
           ) : (
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none"
               stroke="currentColor" strokeWidth="1.5"

@@ -1,6 +1,6 @@
 // 工具调用相关的消息：工具调用行（Edit/Write/Read 等带差异统计与文件图标）和工具结果。
 import { memo, useState } from 'react';
-import { useFileStore } from '../../stores/fileStore';
+import { openChatFile } from '../shared/open-chat-file';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useT } from '../../lib/i18n';
 import type { ToolResultError } from '../../lib/tool-result-status';
@@ -183,7 +183,7 @@ export const ToolUseMsg = memo(function ToolUseMsg({ message }: MessageProps) {
               if ((e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(input.file_path)) {
                 bridge.openWithDefaultApp(input.file_path);
               } else {
-                useFileStore.getState().selectFile(toSessionFilePath(input.file_path));
+                openChatFile(toSessionFilePath(input.file_path));
               }
             }}
             onContextMenu={(e) => handleFileLinkContextMenu(e, toSessionFilePath(input.file_path))}

@@ -8,7 +8,7 @@
 import { bridge } from '../../lib/tauri-bridge';
 import { isLocalSessionFile } from '../../lib/remote';
 import { useT } from '../../lib/i18n';
-import { useFileStore } from '../../stores/fileStore';
+import { openChatFile } from './open-chat-file';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { handleFileLinkContextMenu, openCandidatesMenu } from './FileLinkMenu';
 import { MISSING_PATH_CLASS, openIfExists } from './missing-path';
@@ -44,7 +44,7 @@ export function FileChip({ path, line, base, copyText, variant = 'assistant' }: 
     const external = (e.ctrlKey || e.metaKey) && useSettingsStore.getState().ctrlClickOpenExternally && isLocalSessionFile(target);
     const open = () => {
       if (external) bridge.openWithDefaultApp(target);
-      else useFileStore.getState().selectFile(target);
+      else openChatFile(target);
     };
     if (exists) open();
     else void openIfExists(target, open);

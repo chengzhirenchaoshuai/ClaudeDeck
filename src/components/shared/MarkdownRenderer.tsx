@@ -6,7 +6,7 @@ import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useLightboxStore } from './ImageLightbox';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useFileStore } from '../../stores/fileStore';
+import { openChatFile } from './open-chat-file';
 import { bridge } from '../../lib/tauri-bridge';
 import { rehypeKatexFix } from '../../lib/rehype-katex-fix';
 import remarkCjkAutolink from '../../lib/remark-cjk-autolink';
@@ -457,7 +457,7 @@ function PathListRow({ line: l }: { line: PathListItem }) {
       } else if (external) {
         bridge.openWithDefaultApp(l.resolved);
       } else {
-        useFileStore.getState().selectFile(l.resolved);
+        openChatFile(l.resolved);
       }
     };
     if (exists) open();

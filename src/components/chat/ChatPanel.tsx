@@ -8,6 +8,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { UsageChip } from '../usage/UsageChip';
 import { useFileStore } from '../../stores/fileStore';
+import { isLightboxImage, openChatFile } from '../shared/open-chat-file';
 import { toSessionFilePath } from '../../lib/remote';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentPanel } from '../agents/AgentPanel';
@@ -94,10 +95,16 @@ export function ChatPanel() {
     const onOpenFile = (e: Event) => {
       const filePath = (e as CustomEvent<string>).detail;
       if (!filePath) return;
+      // 输入框里的文件块在远程项目中存的是远端原生路径，要转成 ssh:// 才能读取
+      const path = toSessionFilePath(filePath);
+      // 图片直接弹出大图，不切侧边栏
+      if (isLightboxImage(path)) {
+        openChatFile(path);
+        return;
+      }
       // Open secondary panel to files tab and select the file
       useSettingsStore.getState().setSecondaryTab('files');
-      // 输入框里的文件块在远程项目中存的是远端原生路径，要转成 ssh:// 才能读取
-      useFileStore.getState().selectFile(toSessionFilePath(filePath));
+      useFileStore.getState().selectFile(path);
     };
     window.addEventListener('tokenicode:open-file', onOpenFile);
     return () => window.removeEventListener('tokenicode:open-file', onOpenFile);
