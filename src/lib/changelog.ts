@@ -18,6 +18,51 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.8.6',
+    date: '2026-12-19',
+    highlights: {
+      zh: ['模型选择器按服务商分组，一键切换；修复 Ollama 接入和连续压缩两次'],
+      en: ['Model picker grouped by provider with one-click switching; fixed Ollama setup and double compaction'],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: [
+            '模型选择器按服务商分组，点一下同时切换服务商和模型',
+            '粘贴的图片和会话里的图片链接点击后弹出可缩放的大图',
+          ],
+          en: [
+            'The model picker is grouped by provider; one click switches both provider and model',
+            'Pasted images and image links in the chat open in a zoomable viewer',
+          ],
+        },
+      },
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: ['用量条和自动压缩阈值按服务商声明的上下文窗口计算，阈值超过窗口时退回 80%'],
+          en: ['The context meter and auto-compact threshold follow the provider-declared context window, falling back to 80% if the threshold exceeds it'],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            'Ollama 一键添加的接口地址错误导致 404，旧配置加载时自动修正',
+            '压缩这一轮结束后又自动压缩一次',
+            '换服务商后用量条不刷新',
+          ],
+          en: [
+            'Ollama providers added in one click used a wrong URL and got 404; old ones are fixed on load',
+            'A compaction turn triggered another auto-compaction right after',
+            'The context meter did not refresh after switching providers',
+          ],
+        },
+      },
+    ],
+  },
+  {
     version: '1.8.5',
     date: '2026-12-08',
     highlights: {
