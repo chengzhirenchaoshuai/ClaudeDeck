@@ -194,6 +194,27 @@ describe('handleResultMessage', () => {
       expect(sendStdin.mock.calls.filter((c) => String(c[1]).startsWith('/compact'))).toHaveLength(1);
     });
 
+    it('手动 /compact 这一轮结束时上下文仍是旧数值，也不再自动压缩第二次', () => {
+      useSettingsStore.setState({ followCli: false });
+      ctx = { ...ctx, isForeground: true };
+      useChatStore.getState().addMessage(TAB, {
+        id: 'compact-card',
+        role: 'system',
+        type: 'text',
+        content: '',
+        commandType: 'processing',
+        commandData: { command: '/compact 保留要点' },
+        commandCompleted: false,
+        timestamp: Date.now(),
+      });
+      useChatStore.getState().setSessionMeta(TAB, { pendingCommandMsgId: 'compact-card' });
+
+      handleResultMessage(ctx, huge);
+
+      expect(sendStdin.mock.calls.filter((c) => String(c[1]).startsWith('/compact'))).toHaveLength(0);
+      expect(tabOf(TAB).sessionMeta.pendingCommandMsgId).toBeUndefined();
+    });
+
     it('跟随 CLI 配置时交给 CLI 自己压缩', () => {
       useSettingsStore.setState({ followCli: true });
       ctx = { ...ctx, isForeground: true };

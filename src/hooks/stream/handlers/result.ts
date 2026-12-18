@@ -59,10 +59,14 @@ export function handleResultMessage(ctx: StreamContext, msg: ResultMessage): voi
 
   if (retryAfterThinkingSignatureError(ctx, msg)) return;
   if (restartAfterExitPlanMode(ctx, msg)) return;
+  // 本轮就是一次 /compact（手动按钮、手动输入或自动压缩）：completePendingCommand 会清掉
+  // pendingCommandMsgId，所以先记下来。压缩轮不能再触发自动压缩，否则 compact_boundary
+  // 没带回 post_tokens 时上下文还是压缩前的旧数值，会紧接着再压缩一次。
+  const compactTurn = isPendingCompactCommand(tabId);
   completePendingCommand(ctx, msg);
   finalizeTurn(ctx, msg);
   maybeGenerateTitle(ctx, msg);
-  if (maybeAutoCompact(ctx, msg)) return;
+  if (!compactTurn && maybeAutoCompact(ctx, msg)) return;
   // 额度用完：排队的消息发出去也会被拒，留到自动继续之后由用户处理
   if (maybeScheduleUsageLimitResume(ctx, msg, limitResetsAt)) return;
   sendNextPendingMessage(ctx);
@@ -430,6 +434,16 @@ function maybeGenerateTitle(ctx: StreamContext, msg: ResultMessage): void {
       }
     }
   }
+}
+
+/** 当前等待完成的处理卡是不是 /compact。 */
+function isPendingCompactCommand(tabId: string): boolean {
+  const tab = useChatStore.getState().getTab(tabId);
+  const pendingId = tab?.sessionMeta.pendingCommandMsgId;
+  if (!pendingId) return false;
+  // 手动输入带参数时卡片上是“/compact 参数”
+  const command = tab?.messages.find((m) => m.id === pendingId)?.commandData?.command;
+  return typeof command === 'string' && /^\/compact(\s|$)/.test(command);
 }
 
 /** 上下文超过阈值时自动发送 /compact（每个会话最多一次）。已触发时返回 true。 */
