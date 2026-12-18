@@ -80,8 +80,3 @@ export function cliDefaultTooltip(t: (key: string) => string): string {
   if (lastCliModel) lines.push(t('model.tip.cliDefaultLast').replace('{model}', lastCliModel));
   return lines.join('\n');
 }
-
-/** 经服务商映射的选项说明：实际跑的是服务商的模型，官方参数不适用 */
-export function mappedTooltip(providerModel: string, t: (key: string) => string): string {
-  return t('model.tip.mapped').replace('{model}', providerModel);
-}

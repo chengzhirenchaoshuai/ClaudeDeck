@@ -21,7 +21,8 @@ export default {
   'model.tip.priceCustom': '你填的自定义价格',
   'model.tip.cliDefault': '不指定模型，沿用 CLI 自己配置的那个',
   'model.tip.cliDefaultLast': 'CLI 最近一次上报：{model}',
-  'model.tip.mapped': '经服务商映射到 {model}，实际参数以服务商为准',
+  'model.tip.provider': '服务商「{provider}」的 {model}，实际参数以服务商为准',
+  'model.remoteHint': '远程项目使用远端自己的配置，本机服务商不生效',
   // 说明卡片里的字段名
   'model.spec.context': '上下文',
   'model.spec.maxOutput': '输出上限',

@@ -1,39 +1,98 @@
-import { useState, useRef, useEffect, useMemo, Fragment } from 'react';
-import { CLI_DEFAULT, useSettingsStore, MODEL_OPTIONS, MODEL_TIER_MAP as TIER_MAP } from '../../stores/settingsStore';
+import { useState, useRef, useEffect, useMemo } from 'react';
+import { CLI_DEFAULT, useSettingsStore, MODEL_OPTIONS } from '../../stores/settingsStore';
 import { useT } from '../../lib/i18n';
 import { useChatStore, generateMessageId } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
-import { useProviderStore } from '../../stores/providerStore';
+import { useProviderStore, type ApiProvider } from '../../stores/providerStore';
 import { displayProviderModelName, normalizeProviderModelName } from '../../lib/deepseek-models';
-import { cliDefaultTooltip, mappedTooltip } from '../../lib/model-info';
+import { resolveModelWithProvider } from '../../lib/api-provider';
+import { isRemotePath } from '../../lib/tauri-bridge';
+import { cliDefaultTooltip } from '../../lib/model-info';
 import { ModelInfoCard } from '../shared/ModelInfoCard';
 
-const FIXED_TIERS = new Set(['opus', 'sonnet', 'haiku']);
-
 interface DisplayOption {
+  /** 列表内唯一的键：同一个官方模型 ID 可能同时出现在多个分组里 */
+  key: string;
+  /** 所属服务商；null 表示「继承系统配置」（不注入服务商环境） */
+  providerId: string | null;
+  /** 选中后写入 selectedModel 的值 */
   id: string;
   label: string;
   short: string;
-  mapped: boolean;
-  isExtra: boolean;
-  /** 没有官方参数可查时（「CLI 默认」、服务商映射的模型），说明卡片显示这段文本 */
+  /** 服务商分组里这一项实际发给服务商的模型名 */
+  providerModel?: string;
+  /** 没有官方参数可查时（「CLI 默认」、服务商的模型），说明卡片显示这段文本 */
   tip: string;
+}
+
+interface OptionGroup {
+  providerId: string | null;
+  title: string;
+  options: DisplayOption[];
+}
+
+/** 不经服务商映射的官方模型列表（「继承系统配置」分组，以及没配映射、原样转发模型名的服务商） */
+function officialOptions(providerId: string | null, t: (key: string) => string): DisplayOption[] {
+  const cliDefault = t('model.cliDefault');
+  return [
+    { key: `${providerId ?? ''}::${CLI_DEFAULT}`, providerId, id: CLI_DEFAULT, label: cliDefault, short: cliDefault, tip: cliDefaultTooltip(t) },
+    ...MODEL_OPTIONS.map((m) => ({
+      key: `${providerId ?? ''}::${m.id}`, providerId, id: m.id, label: m.label, short: m.short, tip: '',
+    })),
+  ];
+}
+
+/**
+ * 服务商分组：按实际模型名去重。多个档位映射到同一个模型时只列一项
+ * （本地模型三档都指向同一个，列表里就只有一项，不必再选）。
+ */
+function providerOptions(provider: ApiProvider, t: (key: string) => string): DisplayOption[] {
+  const mappings = provider.modelMappings.filter((m) => m.tier && m.providerModel);
+  if (mappings.length === 0) return officialOptions(provider.id, t);
+
+  const seen = new Set<string>();
+  const options: DisplayOption[] = [];
+  const push = (id: string, providerModel: string) => {
+    if (seen.has(providerModel)) return;
+    seen.add(providerModel);
+    const label = displayProviderModelName(providerModel);
+    const short = label.includes('/') ? label.split('/').pop()! : label;
+    options.push({
+      key: `${provider.id}::${providerModel}`,
+      providerId: provider.id,
+      id,
+      label,
+      short,
+      providerModel,
+      tip: t('model.tip.provider').replace('{provider}', provider.name).replace('{model}', label),
+    });
+  };
+  // 先按官方模型的顺序走档位映射，再补上直接按模型 ID 或自定义名称写的映射
+  for (const m of MODEL_OPTIONS) {
+    const r = resolveModelWithProvider(provider, m.id);
+    if (r.ok) push(m.id, r.model);
+  }
+  for (const m of mappings) {
+    push(m.tier, normalizeProviderModelName(m.providerModel));
+  }
+  return options;
 }
 
 export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
   const t = useT();
   const selectedModel = useSettingsStore((s) => s.selectedModel);
   const setSelectedModel = useSettingsStore((s) => s.setSelectedModel);
-  const activeProvider = useProviderStore((s) => {
-    if (!s.activeProviderId) return null;
-    return s.providers.find((p) => p.id === s.activeProviderId) ?? null;
-  });
+  const isRemote = useSettingsStore((s) => isRemotePath(s.workingDirectory));
+  const providers = useProviderStore((s) => s.providers);
+  const activeProviderId = useProviderStore((s) => s.activeProviderId);
+  const setActiveProvider = useProviderStore((s) => s.setActive);
+  const providersLoaded = useProviderStore((s) => s.loaded);
   // 说明文本里含价格与 CLI 上次上报的模型，这两项变了要重算
   const customModelPrices = useSettingsStore((s) => s.customModelPrices);
   const lastCliModel = useSettingsStore((s) => s.lastCliModel);
   const [open, setOpen] = useState(false);
   /** 说明卡片要展示的选项：展开时是鼠标悬停的那项，收起时是悬停按钮的当前模型 */
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<DisplayOption | null>(null);
   const [buttonHovered, setButtonHovered] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -43,74 +102,74 @@ export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) {
         setOpen(false);
-        setHoveredId(null);
+        setHovered(null);
       }
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [open]);
 
-  // Build display options: official Claude models + extra models from provider.
-  // Deduplicate: if multiple Claude models map to the same provider model, keep only the first.
-  const displayOptions = useMemo((): DisplayOption[] => {
-    if (!activeProvider || activeProvider.modelMappings.length === 0) {
-      // 没有服务商映射时提供“CLI 默认”：不传 --model，用 CLI 自己设置的模型
-      const cliDefault = t('model.cliDefault');
-      return [
-        { id: CLI_DEFAULT, label: cliDefault, short: cliDefault, mapped: false, isExtra: false, tip: cliDefaultTooltip(t) },
-        ...MODEL_OPTIONS.map((m) => ({
-          id: m.id, label: m.label, short: m.short, mapped: false, isExtra: false, tip: '',
-        })),
-      ];
+  // 远程项目用远端自己的账户或配置，本机服务商不生效，只列系统配置这一组。
+  // 服务商分组通常只有一两项，放在前面；系统配置的官方模型列表很长，放最后，免得要滚动才看到服务商
+  const groups = useMemo((): OptionGroup[] => {
+    const inherit: OptionGroup = { providerId: null, title: t('provider.inherit'), options: officialOptions(null, t) };
+    if (isRemote) return [inherit];
+    return [
+      ...providers.map((p) => ({ providerId: p.id, title: p.name || p.id, options: providerOptions(p, t) })),
+      inherit,
+    ];
+  }, [providers, isRemote, t, customModelPrices, lastCliModel]);
+
+  // 当前生效的分组：远程项目固定为系统配置；启用的服务商已被删除时也退回系统配置
+  const currentGroup = groups.find((g) => g.providerId === (isRemote ? null : activeProviderId))
+    ?? groups.find((g) => g.providerId === null)!;
+
+  // 当前选中项：服务商分组按解析出的实际模型匹配，系统配置分组按模型 ID 匹配
+  const matched = useMemo(() => {
+    const provider = currentGroup.providerId ? providers.find((p) => p.id === currentGroup.providerId) : undefined;
+    if (provider && currentGroup.options[0]?.providerModel !== undefined) {
+      const r = resolveModelWithProvider(provider, selectedModel);
+      return r.ok ? currentGroup.options.find((o) => o.providerModel === r.model) : undefined;
     }
+    return currentGroup.options.find((o) => o.id === selectedModel);
+  }, [currentGroup, providers, selectedModel]);
+  const current = matched ?? currentGroup.options[0];
 
-    // Official models with tier mapping.
-    // When multiple Claude models map to the same provider model (e.g. Opus and Opus 1M
-    // both map to "mimo-v2-pro"), keep both entries with their original labels so the user
-    // can still distinguish them — the 1M variant uses a higher context window (#139 port).
-    const official = MODEL_OPTIONS.map((m) => {
-      const tier = TIER_MAP[m.id];
-      const mapping = activeProvider.modelMappings.find((mm) => mm.tier === tier);
-      if (mapping?.providerModel) {
-        const providerModel = normalizeProviderModelName(mapping.providerModel);
-        const providerLabel = displayProviderModelName(providerModel);
-        const label = providerLabel === m.short ? m.short : `${m.short} -> ${providerLabel}`;
-        return {
-          id: m.id, label, short: providerLabel, mapped: true, isExtra: false,
-          tip: mappedTooltip(providerLabel, t),
-        };
-      }
-      return { id: m.id, label: m.label, short: m.short, mapped: false, isExtra: false, tip: '' };
-    });
-
-    // Extra models (non-tier mappings added by user)
-    const extras: DisplayOption[] = activeProvider.modelMappings
-      .filter((m) => !FIXED_TIERS.has(m.tier) && m.tier && m.providerModel)
-      .map((m) => {
-        const providerModel = normalizeProviderModelName(m.providerModel);
-        const providerLabel = displayProviderModelName(providerModel);
-        const short = providerLabel.includes('/')
-          ? providerLabel.split('/').pop()!
-          : providerLabel;
-        return {
-          id: m.tier, label: providerLabel, short, mapped: true, isExtra: true,
-          tip: mappedTooltip(providerLabel, t),
-        };
-      });
-
-    return [...official, ...extras];
-  }, [activeProvider, t, customModelPrices, lastCliModel]);
-
-  const fallbackOption = displayOptions.find((option) => option.mapped) || displayOptions[0];
-
+  // 选中的模型在当前分组里不存在（换了服务商、改了映射）：改成分组里的第一项。
+  // 远程项目只是暂时不用本机服务商，不改动全局选择；服务商列表还没加载完时也不动，
+  // 否则启动瞬间会把服务商的自定义模型当成不存在，改掉用户的选择。
   useEffect(() => {
-    if (!fallbackOption) return;
-    if (!displayOptions.some((option) => option.id === selectedModel)) {
-      setSelectedModel(fallbackOption.id);
+    if (providersLoaded && !isRemote && !matched && current && current.id !== selectedModel) {
+      setSelectedModel(current.id);
     }
-  }, [displayOptions, fallbackOption, selectedModel, setSelectedModel]);
+  }, [providersLoaded, isRemote, matched, current, selectedModel, setSelectedModel]);
 
-  const current = displayOptions.find((m) => m.id === selectedModel) || fallbackOption;
+  const handleSelect = (option: DisplayOption) => {
+    setOpen(false);
+    setHovered(null);
+    if (option.key === current.key) return;
+    const providerChanged = !isRemote && option.providerId !== currentGroup.providerId;
+    if (providerChanged) setActiveProvider(option.providerId);
+    setSelectedModel(option.id);
+    // 在会话里插一条切换提示；换了服务商时注明新服务商。实际重启 CLI 在发送下一条消息时进行
+    const msTabId = useSessionStore.getState().selectedSessionId;
+    if (msTabId) {
+      const groupTitle = groups.find((g) => g.providerId === option.providerId)?.title;
+      useChatStore.getState().addMessage(msTabId, {
+        id: generateMessageId(),
+        role: 'system',
+        type: 'text',
+        content: providerChanged && groupTitle
+          ? `${current.short} → ${option.short}（${groupTitle}）`
+          : `${current.short} → ${option.short}`,
+        commandType: 'model-switch',
+        timestamp: Date.now(),
+      });
+    }
+  };
+
+  // 只有一个分组时不显示分组标题，和以前的样子一致
+  const showGroupTitles = groups.length > 1;
 
   return (
     <div ref={ref} className="relative flex-shrink-0">
@@ -138,73 +197,66 @@ export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
 
       {!open && buttonHovered && !disabled && (
         <div className="absolute bottom-full right-0 mb-1 w-60 z-50 pointer-events-none">
-          <ModelInfoCard modelId={current.id} fallbackText={current.tip} />
+          <ModelInfoCard modelId={current.providerModel ?? current.id} fallbackText={current.tip} />
         </div>
       )}
 
       {open && (
         <div
-          onMouseLeave={() => setHoveredId(null)}
-          className="absolute bottom-full right-0 mb-1 w-56
+          onMouseLeave={() => setHovered(null)}
+          className="absolute bottom-full right-0 mb-1 w-60
             bg-bg-card border border-border-subtle rounded-xl shadow-lg
-            py-1 z-50 animate-in fade-in slide-in-from-bottom-1 duration-150"
+            z-50 animate-in fade-in slide-in-from-bottom-1 duration-150"
         >
-          {/* 悬停某一项时，参数卡片贴在列表左侧，不挡住列表本身 */}
-          {hoveredId && (
+          {/* 悬停某一项时，参数卡片贴在列表左侧，不挡住列表本身（放在滚动区外面，免得被裁掉） */}
+          {hovered && (
             <div className="absolute right-full top-1/2 -translate-y-1/2 mr-2 w-60 pointer-events-none">
-              <ModelInfoCard
-                modelId={hoveredId}
-                fallbackText={displayOptions.find((o) => o.id === hoveredId)?.tip}
-              />
+              <ModelInfoCard modelId={hovered.providerModel ?? hovered.id} fallbackText={hovered.tip} />
             </div>
           )}
-          {displayOptions.map((option, index) => (
-            <Fragment key={option.id}>
-              {option.isExtra && index > 0 && !displayOptions[index - 1].isExtra && (
-                <div className="border-t border-border-subtle my-1" />
-              )}
-              <button
-                onMouseEnter={() => setHoveredId(option.id)}
-                onClick={() => {
-                  if (option.id !== selectedModel) {
-                    const oldShort = current.short;
-                    const newShort = option.short;
-                    setSelectedModel(option.id);
-                    // Insert model-switch tag into chat immediately
-                    const msTabId = useSessionStore.getState().selectedSessionId;
-                    if (msTabId) {
-                      useChatStore.getState().addMessage(msTabId, {
-                        id: generateMessageId(),
-                        role: 'system',
-                        type: 'text',
-                        content: `${oldShort} → ${newShort}`,
-                        commandType: 'model-switch',
-                        timestamp: Date.now(),
-                      });
-                    }
-                  }
-                  setOpen(false);
-                  setHoveredId(null);
-                }}
-                className={`w-full text-left px-3 py-2 text-xs
-                  transition-smooth flex items-center justify-between
-                  ${option.id === selectedModel
-                    ? 'text-accent bg-accent/5'
-                    : 'text-text-muted hover:text-text-primary hover:bg-bg-secondary'
-                  }`}
-              >
-                <div className="min-w-0">
-                  <div className={`font-medium truncate ${option.mapped ? 'font-mono' : ''}`}>{option.label}</div>
-                </div>
-                {option.id === selectedModel && (
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"
-                    stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 ml-2">
-                    <path d="M3 8l3.5 3.5L13 5" />
-                  </svg>
+          <div className="max-h-[60vh] overflow-y-auto py-1">
+            {groups.map((group, gi) => (
+              <div key={group.providerId ?? ''}>
+                {gi > 0 && <div className="border-t border-border-subtle my-1" />}
+                {showGroupTitles && (
+                  <div className="px-3 pt-1.5 pb-1 text-[10px] font-medium text-text-tertiary truncate">
+                    {group.title}
+                  </div>
                 )}
-              </button>
-            </Fragment>
-          ))}
+                {group.options.map((option) => {
+                  const selected = option.key === current.key;
+                  return (
+                    <button
+                      key={option.key}
+                      onMouseEnter={() => setHovered(option)}
+                      onClick={() => handleSelect(option)}
+                      className={`w-full text-left px-3 py-2 text-xs
+                        transition-smooth flex items-center justify-between
+                        ${selected
+                          ? 'text-accent bg-accent/5'
+                          : 'text-text-muted hover:text-text-primary hover:bg-bg-secondary'
+                        }`}
+                    >
+                      <div className="min-w-0">
+                        <div className={`font-medium truncate ${option.providerModel ? 'font-mono' : ''}`}>{option.label}</div>
+                      </div>
+                      {selected && (
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"
+                          stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 ml-2">
+                          <path d="M3 8l3.5 3.5L13 5" />
+                        </svg>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+            {isRemote && providers.length > 0 && (
+              <div className="px-3 pt-1 pb-1.5 text-[10px] text-text-tertiary">
+                {t('model.remoteHint')}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

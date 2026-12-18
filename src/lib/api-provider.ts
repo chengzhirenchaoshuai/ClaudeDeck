@@ -1,4 +1,4 @@
-import { useProviderStore } from '../stores/providerStore';
+import { useProviderStore, type ApiProvider } from '../stores/providerStore';
 import { PROVIDER_PRESETS } from './provider-presets';
 import { isRemotePath } from './tauri-bridge';
 import { CLI_DEFAULT, MODEL_TIER_MAP as TIER_MAP, useSettingsStore, type ModelId } from '../stores/settingsStore';
@@ -34,7 +34,14 @@ export function resolveModelOrError(selectedModel: string): ModelResolution {
   if (!provider) {
     return { ok: true, model: selectedModel };
   }
+  return resolveModelWithProvider(provider, selectedModel);
+}
 
+/** 按给定服务商的映射解析模型（不看当前启用的是哪个服务商），模型选择器给各服务商分组时用 */
+export function resolveModelWithProvider(
+  provider: Pick<ApiProvider, 'name' | 'modelMappings'>,
+  selectedModel: string,
+): ModelResolution {
   // 1. Check direct model ID mapping first (e.g. 'claude-opus-4-6-1m' → 'glm-5-1m')
   const directMapping = provider.modelMappings.find(
     (m) => m.tier === selectedModel && m.providerModel,

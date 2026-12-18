@@ -22,7 +22,8 @@ export default {
   'model.tip.priceCustom': 'your custom price',
   'model.tip.cliDefault': 'Pass no model and use whatever the CLI is configured with',
   'model.tip.cliDefaultLast': 'Last reported by the CLI: {model}',
-  'model.tip.mapped': 'Mapped by the provider to {model}; its own specs apply',
+  'model.tip.provider': '{model} from provider "{provider}"; its own specs apply',
+  'model.remoteHint': 'Remote projects use the remote machine\'s own config; local providers do not apply',
   // Field labels in the model info card
   'model.spec.context': 'Context',
   'model.spec.maxOutput': 'Max output',
