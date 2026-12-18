@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useChatStore, generateMessageId, type SessionMeta } from '../../stores/chatStore';
 import { useSettingsStore, getAutoCompactThreshold } from '../../stores/settingsStore';
+import { useProviderStore } from '../../stores/providerStore';
 import { getContextUsedTokens } from '../../lib/context-usage';
 import { buildCompactCommand } from '../../lib/compact-command';
 import { useRateLimitsStore, type RateLimitWindow } from '../../stores/rateLimitsStore';
@@ -25,6 +26,10 @@ export function ContextMeter({ sessionMeta, tabId, sessionStatus }: {
   const autoCompactThresholdTokens = useSettingsStore((s) => s.autoCompactThresholdTokens);
   // 跟随 CLI 时自动压缩由 CLI 自己决定（阈值可在 CLI 里另行配置），应用算出的阈值不代表真实时机
   const followCli = useSettingsStore((s) => s.followCli);
+  // 窗口大小可能来自服务商声明（getContextWindowForModel 内部读取），换服务商时
+  // 选中的模型 ID 可能不变（各服务商的同档代表项），也要重新计算
+  useProviderStore((s) => s.activeProviderId);
+  useProviderStore((s) => s.providers);
   const [isCompacting, setIsCompacting] = useState(false);
   const ctx = resolveSessionContextWindow(sessionMeta, selectedModel, contextWindowMode);
   const contextWindow = ctx.window;

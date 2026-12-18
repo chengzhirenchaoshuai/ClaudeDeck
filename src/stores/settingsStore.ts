@@ -7,6 +7,8 @@ import {
   normalizeProviderModelName,
 } from '../lib/deepseek-models';
 import { DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN, migrateLegacySkin, type SkinId } from '../lib/themes';
+import { isRemotePath } from '../lib/tauri-bridge';
+import { useProviderStore } from './providerStore';
 
 // --- Types ---
 
@@ -764,16 +766,36 @@ export function isLargeContextMode(model?: string, mode?: ContextWindowMode): bo
   return lower.includes('1m') || lower.includes('[1m]');
 }
 
+/**
+ * 当前启用的本机服务商在额外环境变量里声明的上下文窗口（CLAUDE_CODE_MAX_CONTEXT_TOKENS，
+ * 和交给 CLI 的是同一个值）。本地模型等窗口远小于 200K 的服务商靠它把用量条、自动压缩阈值算对。
+ * 远程项目不用本机服务商，返回 undefined。
+ */
+export function providerDeclaredContextWindow(): number | undefined {
+  if (isRemotePath(useSettingsStore.getState().workingDirectory)) return undefined;
+  const raw = useProviderStore.getState().getActive()?.extra_env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+  const n = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
 export function getContextWindowForModel(model?: string, mode?: ContextWindowMode): number {
+  // 官方模型（claude-*）不受服务商声明影响：切换服务商后再看旧的官方会话，仍按官方窗口算
+  if (!/^claude-/i.test(model || '')) {
+    const declared = providerDeclaredContextWindow();
+    if (declared) return declared;
+  }
   return isLargeContextMode(model, mode) ? 1_000_000 : 200_000;
 }
 
 /** 自动 compact 阈值：用户自定义值优先；否则取所选模型上下文窗口的 80%（200K -> 160K，1M -> 800K） */
 export function getAutoCompactThreshold(model?: string, mode?: ContextWindowMode, overrideTokens?: number | null): number {
+  const window = getContextWindowForModel(model, mode);
+  // 自定义阈值超过窗口（例如设了 160K，却切到了 64K 的本地模型）就永远触发不了，退回窗口的 80%
   if (typeof overrideTokens === 'number') {
-    return clampAutoCompactThreshold(overrideTokens);
+    const custom = clampAutoCompactThreshold(overrideTokens);
+    if (custom < window) return custom;
   }
-  return Math.round(getContextWindowForModel(model, mode) * 0.8);
+  return Math.round(window * 0.8);
 }
 
 // --- 运行时切换模式 ---

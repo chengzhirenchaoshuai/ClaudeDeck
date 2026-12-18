@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { bridge, type ProvidersFile } from '../lib/tauri-bridge';
 import { normalizeProviderModelName } from '../lib/deepseek-models';
+import { fixLegacyOllamaProvider } from '../lib/ollama-provider';
 
 export interface ModelMapping {
   /** Standard tier ('opus'|'sonnet'|'haiku') or a specific model ID for direct mapping */
@@ -51,7 +52,8 @@ function debouncedSave(state: ProviderState) {
 
 function normalizeProvider(p: ApiProvider): ApiProvider {
   return {
-    ...p,
+    // 早期生成的 Ollama 服务商地址和格式是错的，加载时顺手修正（下次保存即写回）
+    ...fixLegacyOllamaProvider(p),
     modelMappings: p.modelMappings.map((m) => ({
       ...m,
       providerModel: normalizeProviderModelName(m.providerModel),
