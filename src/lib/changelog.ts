@@ -18,6 +18,36 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.8.8',
+    date: '2026-12-20',
+    highlights: {
+      zh: ['新增「网络与安全」页：检测代理和防火墙，一键修复防火墙规则'],
+      en: ['New Network & Security page: checks the proxy and firewall, one-click firewall repair'],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: [
+            '「网络与安全」页：代理、经代理访问 Anthropic、系统代理、防火墙保护状态',
+            '一键修复防火墙规则；CLI 安装或更新后自动检查',
+          ],
+          en: [
+            'Network & Security page: proxy, Anthropic reachability through the proxy, system proxy, firewall protection',
+            'One-click firewall repair; checked automatically after the CLI is installed or updated',
+          ],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: ['更新 CLI 时没有走代理'],
+          en: ['Updating the CLI did not use the proxy'],
+        },
+      },
+    ],
+  },
+  {
     version: '1.8.7',
     date: '2026-12-20',
     highlights: {

@@ -3,6 +3,16 @@
 本项目为自用版本，基于 [TOKENICODE DeepSeek Alpha](https://github.com/mistydew/tokenicode-deepseek-alpha) v1.0.8 继续独立维护。
 1.0.0 之前的历史见上游 [TOKENICODE](https://github.com/yiliqi78/TOKENICODE)。
 
+## [1.8.8] - 2026-12-20
+
+### 新增
+- 设置新增「网络与安全」页（代理设置从通用页移到这里）：显示代理地址、来源和是否可用；经代理访问 Anthropic 检查连通性（只走代理，不会直连；返回 403 时提示出口地区可能不受支持）；Windows 系统代理；防火墙是否保护了 ClaudeDeck 和每个 Claude CLI
+- 一键修复防火墙：弹出 UAC 后重建「ClaudeDeck 防泄漏」出站规则，只允许这些程序连本机，只能经代理上网，代理关掉时直接断网；npm 版 CLI 由 node.exe 运行，只提示不拦截
+- CLI 安装或更新完成后自动检查，新 CLI 不在防火墙规则里时提示一键修复
+
+### 修复
+- 「CLI 管理」里更新 CLI（`claude update` 和 npm 安装、更新）没有走代理
+
 ## [1.8.7] - 2026-12-20
 
 ### 新增
