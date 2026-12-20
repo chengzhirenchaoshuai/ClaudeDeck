@@ -103,6 +103,13 @@ function App() {
     return () => setPermissionAnsweredHook(null);
   }, []);
 
+  // 代理策略：启动时和修改设置后同步给后端（后端默认严格模式，推送前也不会直连）
+  const proxyUrl = useSettingsStore((s) => s.proxyUrl);
+  const proxyStrict = useSettingsStore((s) => s.proxyStrict);
+  useEffect(() => {
+    bridge.setProxyPolicy(proxyUrl, proxyStrict).catch(console.error);
+  }, [proxyUrl, proxyStrict]);
+
   // CLI update detection: check on startup + poll every 30 minutes
   useEffect(() => {
     const checkCliUpdate = () => {

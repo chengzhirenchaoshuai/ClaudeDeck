@@ -127,6 +127,16 @@ export function GeneralTab() {
   const followCli = useSettingsStore((s) => s.followCli);
   const lastCliModel = useSettingsStore((s) => s.lastCliModel);
   const toggleFollowCli = useSettingsStore((s) => s.toggleFollowCli);
+  const proxyUrl = useSettingsStore((s) => s.proxyUrl);
+  const setProxyUrl = useSettingsStore((s) => s.setProxyUrl);
+  const proxyStrict = useSettingsStore((s) => s.proxyStrict);
+  const toggleProxyStrict = useSettingsStore((s) => s.toggleProxyStrict);
+  // 代理地址先在本地编辑，失焦或回车时再保存，避免输入一半就同步给后端
+  const [proxyDraft, setProxyDraft] = useState(proxyUrl);
+  useEffect(() => setProxyDraft(proxyUrl), [proxyUrl]);
+  const commitProxyDraft = () => {
+    if (proxyDraft.trim() !== proxyUrl) setProxyUrl(proxyDraft);
+  };
   const defaultModel = useSettingsStore((s) => s.defaultModel);
   const setDefaultModel = useSettingsStore((s) => s.setDefaultModel);
   const defaultThinkingLevel = useSettingsStore((s) => s.defaultThinkingLevel);
@@ -281,6 +291,25 @@ export function GeneralTab() {
         </Row>
         <Row title={t('settings.systemNotifications')} hint={t('settings.systemNotificationsHint')}>
           <Toggle on={systemNotifications} onClick={toggleSystemNotifications} />
+        </Row>
+      </Section>
+
+      <Section title={t('settings.section.network')}>
+        <Row title={t('settings.proxyUrl')} hint={t('settings.proxyUrlHint')}>
+          <input
+            type="text"
+            value={proxyDraft}
+            placeholder={t('settings.proxyUrlPlaceholder')}
+            onChange={(e) => setProxyDraft(e.target.value)}
+            onBlur={commitProxyDraft}
+            onKeyDown={(e) => { if (e.key === 'Enter') commitProxyDraft(); }}
+            spellCheck={false}
+            className="w-56 h-8 px-2 text-[13px] bg-bg-secondary border border-border-subtle
+              rounded-lg text-text-primary outline-none focus:border-accent/60"
+          />
+        </Row>
+        <Row title={t('settings.proxyStrict')} hint={t('settings.proxyStrictHint')}>
+          <Toggle on={proxyStrict} onClick={toggleProxyStrict} />
         </Row>
       </Section>
 

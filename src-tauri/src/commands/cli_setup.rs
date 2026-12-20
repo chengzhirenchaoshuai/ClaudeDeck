@@ -360,6 +360,11 @@ pub(crate) async fn delete_cli(path: String) -> Result<String, String> {
 pub(crate) static CHINA_NETWORK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 pub(crate) async fn detect_china_network() -> bool {
+    // 严格代理模式下所有请求都走代理，官方源经代理可达，按非国内网络选源；
+    // 同时避免这次不走代理的探测本身成为一次直连。
+    if proxy_strict() {
+        return false;
+    }
     // Network detection must bypass proxy to test the real network path.
     // If proxy is used, Google might be reachable via proxy even in China,
     // giving a false negative.
@@ -549,8 +554,8 @@ pub(crate) async fn try_native_cli_update(china: bool) -> Result<String, String>
         return Err("Native binary download skipped for China network".to_string());
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+    let client = apply_proxy_policy(reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30)))
         .build()
         .map_err(|e| format!("HTTP client: {e}"))?;
 
@@ -606,8 +611,8 @@ pub(crate) async fn try_native_cli_update(china: bool) -> Result<String, String>
     let tmp_path = install_dir.join(format!("{}.tmp", binary_name));
 
     // 4. Download binary (stream to disk, ~200MB)
-    let dl_client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
+    let dl_client = apply_proxy_policy(reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(600)))
         .build()
         .map_err(|e| format!("HTTP client: {e}"))?;
 
@@ -794,8 +799,8 @@ pub(crate) async fn update_claude_cli(app: AppHandle) -> Result<String, String> 
 
     // Fetch target version for post-install verification (herear.cn for China, GCS for others)
     let target_version = {
-        let c = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
+        let c = apply_proxy_policy(reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10)))
             .build()
             .unwrap_or_default();
         let urls = if china {
@@ -911,8 +916,8 @@ pub(crate) async fn check_cli_update() -> Result<CliUpdateCheck, String> {
     let cli = check_claude_cli().await.ok();
     let current = cli.as_ref().and_then(|c| c.version.clone());
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+    let client = apply_proxy_policy(reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10)))
         .build()
         .unwrap_or_default();
 
@@ -1117,6 +1122,13 @@ pub(crate) fn finalize_cli_install_paths(app: &AppHandle) {
         }),
     );
 }
+/// 登录进程要带的代理环境变量。
+/// CLI 不读 Windows 系统代理，浏览器授权后换令牌的请求若直连，国内 IP 会被 403 拒绝
+/// （CLI 显示为 EACCES）。规则与启动会话相同；严格模式下没有可用代理时返回错误，不启动登录。
+fn login_proxy_env() -> Result<Vec<(String, String)>, String> {
+    child_proxy_env(None)
+}
+
 /// Start the Claude OAuth login flow by running `claude login`.
 #[tauri::command]
 pub(crate) async fn start_claude_login(app: AppHandle) -> Result<(), String> {
@@ -1133,6 +1145,7 @@ pub(crate) async fn start_claude_login(app: AppHandle) -> Result<(), String> {
         "Claude CLI not found. Please install it first via the Setup Wizard.".to_string()
     })?;
     let enriched_path = build_enriched_path();
+    let proxy_env = login_proxy_env()?;
 
     // On Windows, .cmd/.bat files must be launched via cmd /C (same logic as start_session)
     let mut child = {
@@ -1150,6 +1163,7 @@ pub(crate) async fn start_claude_login(app: AppHandle) -> Result<(), String> {
         };
         cmd.args(["login"])
             .env("PATH", &enriched_path)
+            .envs(proxy_env)
             .env_remove("CLAUDECODE")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1361,9 +1375,11 @@ pub(crate) async fn open_terminal_login() -> Result<(), String> {
     // This avoids the `start` command's tricky quoting rules.
     // 用 raw_arg：.arg() 会把引号转义成 \"，cmd 不认识，路径带空格时启动失败
     let enriched_path = build_enriched_path();
+    let proxy_env = login_proxy_env()?;
     std::process::Command::new("cmd")
         .raw_arg(format!("/k \"\"{}\" auth login\"", claude_bin))
         .env("PATH", &enriched_path)
+        .envs(proxy_env)
         .env_remove("CLAUDECODE")
         .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
         .spawn()

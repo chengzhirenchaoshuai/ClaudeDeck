@@ -240,24 +240,21 @@ pub(crate) async fn start_claude_session(
             }
         }
 
-        // If still no proxy env vars, try system proxy + port probing
-        // 跟随 CLI 时不探测，直接继承系统环境变量（服务商自带的代理仍然生效）。
-        if !follow_cli {
-            let has_proxy = resolved_env.keys().any(|k| {
-                let kl = k.to_lowercase();
-                kl == "https_proxy" || kl == "http_proxy" || kl == "all_proxy"
-            });
-            if !has_proxy {
-                // resolve_proxy_url checks: process env > system proxy > login shell > port probing
-                if let Some(url) = resolve_proxy_url() {
-                    for key in &["https_proxy", "http_proxy", "HTTPS_PROXY", "HTTP_PROXY"] {
-                        resolved_env.insert(key.to_string(), url.clone());
-                    }
-                    if url.starts_with("socks") {
-                        resolved_env.insert("all_proxy".to_string(), url.clone());
-                        resolved_env.insert("ALL_PROXY".to_string(), url.clone());
-                    }
-                }
+        // 还没有代理环境变量时，先看进程环境变量，再探测本地常见代理端口。
+        // 跟随 CLI 时同样探测：CLI 不读 Windows 系统代理，只开了 Clash 等系统代理时
+        // 不注入就会直连，国内 IP 会被拒绝。代理只影响网络路径，不影响模型行为。
+        // 严格模式下找不到可用代理时直接报错，不启动 CLI，避免直连。
+        {
+            let existing = resolved_env
+                .iter()
+                .find(|(k, _)| {
+                    let kl = k.to_lowercase();
+                    kl == "https_proxy" || kl == "http_proxy" || kl == "all_proxy"
+                })
+                .map(|(_, v)| v.clone());
+            for (k, v) in child_proxy_env(existing.as_deref())? {
+                // 服务商已设的 NO_PROXY 等不覆盖
+                resolved_env.entry(k).or_insert(v);
             }
         }
 

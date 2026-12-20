@@ -95,13 +95,10 @@ fn update_mode() -> UpdateMode {
     }
 }
 
-/// 更新插件的 HTTP 客户端只支持 http(s) 代理，且代理不可达时直接连接
+/// 更新插件的 HTTP 客户端只支持 http(s) 代理。
+/// 非严格模式下代理不可达时直接连接；严格模式下返回不可用端口，让检查更新失败而不直连。
 async fn update_proxy() -> Option<String> {
-    let url = resolve_proxy_url()?;
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return None;
-    }
-    is_proxy_reachable(&url).await.then_some(url)
+    updater_proxy().await
 }
 
 #[tauri::command]

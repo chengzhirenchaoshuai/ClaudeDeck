@@ -746,6 +746,10 @@ export const bridge = {
   checkCliUpdate: () =>
     invoke<{ current: string | null; latest: string | null; update_available: boolean }>('check_cli_update'),
 
+  /** 同步代理策略到后端：指定地址（空串为自动探测），以及代理不可用时是否禁止直连 */
+  setProxyPolicy: (url: string, strict: boolean) =>
+    invoke<void>('set_proxy_policy', { url: url || null, strict }),
+
   /** 应用更新环境：更新方式（MSI 安装版 / 免安装版 / 开发版），以及可用的 HTTP 代理 */
   getUpdateEnv: () =>
     invoke<{ mode: 'msi' | 'portable' | 'dev'; proxy: string | null }>('get_update_env'),

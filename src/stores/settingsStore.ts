@@ -206,8 +206,12 @@ interface SettingsState {
   enableMcp: boolean;
   /** 提示建议（默认开启）：每轮结束后预测下一句话，输入框为空时灰色显示，按 Tab 填入 */
   promptSuggestions: boolean;
-  /** 跟随 CLI 配置（默认开启）：不注入 MCP、思考、输出上限、代理等参数，行为与终端里的 claude 一致 */
+  /** 跟随 CLI 配置（默认开启）：不注入 MCP、思考、输出上限等参数，行为与终端里的 claude 一致（代理仍按下面的代理设置注入） */
   followCli: boolean;
+  /** 指定代理地址（如 http://127.0.0.1:7897），空串表示自动探测 */
+  proxyUrl: string;
+  /** 代理不可用时禁止直连（默认开启）：找不到代理或代理连不上时拒绝联网，不退回直连 */
+  proxyStrict: boolean;
   /** 新会话的默认模型（默认 CLI_DEFAULT，即沿用 CLI 自己的模型）。
    *  只在「跟随 CLI 配置」开启时起作用：那种模式下模型按会话记忆，没有快照的新会话用这里的值兜底。 */
   defaultModel: string;
@@ -276,6 +280,8 @@ interface SettingsState {
   toggleEnableMcp: () => void;
   togglePromptSuggestions: () => void;
   toggleFollowCli: () => void;
+  setProxyUrl: (url: string) => void;
+  toggleProxyStrict: () => void;
   /** 设置新会话的默认模型；当前选择还停在原默认值时一并切过去 */
   setDefaultModel: (model: string) => void;
   /** 设置新会话的默认思考档位；当前选择还停在原默认值时一并切过去 */
@@ -371,6 +377,8 @@ export const useSettingsStore = create<SettingsState>()(
       enableMcp: false,
       promptSuggestions: true,
       followCli: true,
+      proxyUrl: '',
+      proxyStrict: true,
       defaultModel: CLI_DEFAULT,
       defaultThinkingLevel: CLI_DEFAULT as ThinkingLevel,
       lastCliModel: '',
@@ -503,6 +511,9 @@ export const useSettingsStore = create<SettingsState>()(
       setLastCliModel: (model) => set(() => ({ lastCliModel: model })),
       toggleFollowCli: () =>
         set((state) => ({ followCli: !state.followCli })),
+      setProxyUrl: (url) => set(() => ({ proxyUrl: url.trim() })),
+      toggleProxyStrict: () =>
+        set((state) => ({ proxyStrict: !state.proxyStrict })),
 
       setDefaultModel: (model) =>
         set((state) => ({
@@ -547,7 +558,7 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'tokenicode-settings',
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 28,
+      version: 29,
       migrate: (persistedState: unknown, version: number) => {
         const persisted = persistedState as Record<string, unknown>;
         if (version === 0) {
@@ -686,6 +697,11 @@ export const useSettingsStore = create<SettingsState>()(
           // 只把没动过的旧默认值 85 调到 65，用户自己调过的值不动
           if (persisted.glassOpacity === 85) persisted.glassOpacity = 65;
         }
+        if (version < 29) {
+          // 新增代理设置：默认自动探测，代理不可用时禁止直连
+          persisted.proxyUrl = '';
+          persisted.proxyStrict = true;
+        }
         return persisted;
       },
       partialize: (state) => ({
@@ -717,6 +733,8 @@ export const useSettingsStore = create<SettingsState>()(
         enableMcp: state.enableMcp,
         promptSuggestions: state.promptSuggestions,
         followCli: state.followCli,
+        proxyUrl: state.proxyUrl,
+        proxyStrict: state.proxyStrict,
         defaultModel: state.defaultModel,
         defaultThinkingLevel: state.defaultThinkingLevel,
         lastCliModel: state.lastCliModel,
