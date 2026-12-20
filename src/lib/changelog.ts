@@ -18,6 +18,36 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.8.7',
+    date: '2026-12-20',
+    highlights: {
+      zh: ['登录和发消息始终走代理，新增「代理不可用时禁止直连」'],
+      en: ['Sign-in and sessions always go through the proxy; new "block direct connections without a proxy" option'],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: ['设置新增「网络」分区：可指定代理地址，代理不可用时默认禁止直连'],
+          en: ['New Network section in Settings: set a proxy address; direct connections are blocked by default when no proxy is available'],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            '登录时 CLI 没走代理，换令牌被拒绝（EACCES）',
+            '开着「跟随 CLI 配置」时 CLI 没走代理，发消息连不上',
+          ],
+          en: [
+            'Sign-in failed with EACCES because the CLI did not use the proxy',
+            'With "Follow CLI config" on, the CLI did not use the proxy and messages failed to send',
+          ],
+        },
+      },
+    ],
+  },
+  {
     version: '1.8.6',
     date: '2026-12-19',
     highlights: {
