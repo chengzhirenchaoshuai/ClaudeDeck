@@ -12,8 +12,9 @@ import { CliTab } from './CliTab';
 import { McpTab } from './McpTab';
 import { LocalModelsTab } from './LocalModelsTab';
 import { RemoteTab } from './RemoteTab';
+import { NetworkTab } from './NetworkTab';
 
-type SettingsTab = 'general' | 'interface' | 'provider' | 'cli' | 'localModels' | 'mcp' | 'remote';
+type SettingsTab = 'general' | 'interface' | 'provider' | 'network' | 'cli' | 'localModels' | 'mcp' | 'remote';
 
 const TAB_ICONS: Record<SettingsTab, React.ReactNode> = {
   general: (
@@ -33,6 +34,12 @@ const TAB_ICONS: Record<SettingsTab, React.ReactNode> = {
       <rect x="3" y="7" width="10" height="7" rx="1.5" />
       <path d="M5 7V5a3 3 0 016 0v2" />
       <circle cx="8" cy="11" r="1" fill="currentColor" />
+    </svg>
+  ),
+  network: (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 1.5l5.5 2v4c0 3.3-2.3 5.9-5.5 7-3.2-1.1-5.5-3.7-5.5-7v-4z" />
+      <path d="M5.5 8l1.8 1.8L10.5 6.5" />
     </svg>
   ),
   cli: (
@@ -68,6 +75,7 @@ const TAB_ITEMS: { id: SettingsTab; labelKey: string }[] = [
   { id: 'general', labelKey: 'settings.tab.general' },
   { id: 'interface', labelKey: 'settings.tab.interface' },
   { id: 'provider', labelKey: 'settings.tab.provider' },
+  { id: 'network', labelKey: 'settings.tab.network' },
   { id: 'cli', labelKey: 'settings.tab.cli' },
   { id: 'localModels', labelKey: '本地模型' },
   { id: 'mcp', labelKey: 'settings.tab.mcp' },
@@ -147,6 +155,7 @@ export function SettingsPanel() {
             {activeTab === 'general' && <GeneralTab />}
             {activeTab === 'interface' && <InterfaceTab />}
             {activeTab === 'provider' && <ProviderTab />}
+            {activeTab === 'network' && <NetworkTab />}
             {activeTab === 'cli' && <CliTab />}
             {activeTab === 'localModels' && <LocalModelsTab />}
             {activeTab === 'mcp' && <McpTab />}

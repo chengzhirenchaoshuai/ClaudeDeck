@@ -421,6 +421,8 @@ pub(crate) async fn install_cli_via_npm(app: &AppHandle, china: bool) -> Result<
 
     // Build PATH that includes local Node.js bin
     let enriched_path = build_enriched_path();
+    // npm 下载也按代理策略走代理（严格模式下没有可用代理时直接报错）
+    let proxy_env = child_proxy_env(None)?;
 
     // Always use --prefix to install into our controlled directory.
     // This avoids polluting system npm globals and ensures finalize_cli_install_paths
@@ -482,6 +484,7 @@ pub(crate) async fn install_cli_via_npm(app: &AppHandle, china: bool) -> Result<
             cmd.arg("/C").arg(&npm_path);
             cmd.args(&args_str);
             cmd.env("PATH", &enriched_path)
+                .envs(proxy_env.iter().cloned())
                 .stdin(Stdio::null())
                 .creation_flags(0x08000000);
             tokio::time::timeout(std::time::Duration::from_secs(300), cmd.output()).await
@@ -726,6 +729,8 @@ async fn run_cli_self_update(binary: &str) -> Result<String, String> {
         c
     };
     cmd.env("PATH", build_enriched_path());
+    // claude update 自己下载新版本，同样按代理策略注入代理
+    cmd.envs(child_proxy_env(None)?);
     cmd.env_remove("CLAUDECODE");
     cmd.stdin(Stdio::null());
     cmd.creation_flags(0x08000000);
@@ -791,6 +796,8 @@ pub(crate) async fn update_claude_cli(app: AppHandle) -> Result<String, String> 
     };
 
     let enriched_path = build_enriched_path();
+    // npm 下载也按代理策略走代理（严格模式下没有可用代理时直接报错）
+    let proxy_env = child_proxy_env(None)?;
     let prefix_dir = npm_global_dir()?;
     std::fs::create_dir_all(&prefix_dir)
         .map_err(|e| format!("Failed to create npm prefix dir: {e}"))?;
@@ -851,6 +858,7 @@ pub(crate) async fn update_claude_cli(app: AppHandle) -> Result<String, String> 
             cmd.arg("/C").arg(&npm_path);
             cmd.args(&args_str);
             cmd.env("PATH", &enriched_path)
+                .envs(proxy_env.iter().cloned())
                 .stdin(Stdio::null())
                 .creation_flags(0x08000000);
             tokio::time::timeout(std::time::Duration::from_secs(300), cmd.output()).await

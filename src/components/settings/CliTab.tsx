@@ -6,6 +6,7 @@ import { APP_NAME } from '../../lib/edition';
 import { stripAnsi } from '../../lib/strip-ansi';
 import { isPermissionError, isNetworkError } from './settingsUtils';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { FirewallCoverageNotice } from './NetworkTab';
 
 type CliCheckStatus = 'idle' | 'checking' | 'found' | 'not_found' | 'installing' | 'installed' | 'install_failed' | 'updating' | 'updated' | 'update_failed';
 
@@ -264,6 +265,8 @@ export function CliTab() {
           <span className="text-[13px] text-green-500 font-medium">
             ✓ {t('cli.updateDone')} {cliVersion && `v${cliVersion}`}
           </span>
+          {/* 新 CLI 换了路径时提示补防火墙规则 */}
+          <FirewallCoverageNotice />
           <button
             onClick={handleRestart}
             className="w-full py-2 text-[13px] font-medium rounded-lg
@@ -327,6 +330,7 @@ export function CliTab() {
           <span className="text-[13px] text-green-500 font-medium">
             ✓ {t('cli.installDone')}
           </span>
+          <FirewallCoverageNotice />
           {cliPath && (
             <p className="text-xs text-text-tertiary truncate" title={cliPath}>
               {cliPath}

@@ -630,6 +630,8 @@ pub fn run() {
             commands::local_models::pull_local_model,
             commands::cli_setup::start_claude_login,
             commands::network::set_proxy_policy,
+            commands::net_guard::get_net_guard_status,
+            commands::net_guard::repair_firewall_rules,
             commands::cli_setup::check_claude_auth,
             commands::cli_setup::open_terminal_login,
             commands::cli_setup::get_claude_account,

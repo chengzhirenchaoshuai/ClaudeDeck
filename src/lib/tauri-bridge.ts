@@ -266,6 +266,35 @@ export interface StepResult {
   message: string;
 }
 
+/** 网络与安全页里的一个受保护程序 */
+export interface GuardProgram {
+  path: string;
+  /** app：ClaudeDeck 本身；cli：Claude CLI */
+  kind: 'app' | 'cli';
+  /** 是否为当前启动会话用的 CLI */
+  inUse: boolean;
+  /** 能否按程序拦截（npm 版 CLI 由 node.exe 运行，不能） */
+  blockable: boolean;
+  /** 是否已有启用的出站阻止规则 */
+  covered: boolean;
+}
+
+/** 网络与安全状态 */
+export interface NetGuardStatus {
+  proxyUrl: string | null;
+  proxySource: 'setting' | 'env' | 'probe' | 'none';
+  proxyReachable: boolean;
+  strict: boolean;
+  /** Windows 系统代理，未开启为 null */
+  systemProxy: string | null;
+  /** 防火墙是否开启，查询失败为 null */
+  firewallEnabled: boolean | null;
+  programs: GuardProgram[];
+  /** 经代理访问 Anthropic API 的结果；没有可用代理时不检测，为 null */
+  api: { status: number | null; error: string | null; millis: number } | null;
+  firewallError: string | null;
+}
+
 export interface ConnectionTestResult {
   connectivity: StepResult;
   auth: StepResult;
@@ -745,6 +774,12 @@ export const bridge = {
   /** Check if a newer CLI version is available */
   checkCliUpdate: () =>
     invoke<{ current: string | null; latest: string | null; update_available: boolean }>('check_cli_update'),
+
+  /** 网络与安全状态：代理、系统代理、防火墙覆盖情况、经代理访问 Anthropic 的结果 */
+  getNetGuardStatus: () => invoke<NetGuardStatus>('get_net_guard_status'),
+
+  /** 重建「ClaudeDeck 防泄漏」防火墙规则（会弹出 UAC），返回写入的规则数 */
+  repairFirewallRules: () => invoke<number>('repair_firewall_rules'),
 
   /** 同步代理策略到后端：指定地址（空串为自动探测），以及代理不可用时是否禁止直连 */
   setProxyPolicy: (url: string, strict: boolean) =>

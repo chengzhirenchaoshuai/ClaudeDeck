@@ -173,9 +173,14 @@ pub(crate) fn probe_local_proxy() -> Option<String> {
 /// Resolve the best proxy URL from environment variables, system proxy, and login shell.
 /// Returns Some(url) if a proxy is configured, None otherwise.
 pub(crate) fn resolve_proxy_url() -> Option<String> {
+    resolve_proxy_with_source().map(|(url, _)| url)
+}
+
+/// 同 resolve_proxy_url，另外返回代理的来源：setting（设置里指定）/ env（环境变量）/ probe（探测本机端口）
+pub(crate) fn resolve_proxy_with_source() -> Option<(String, &'static str)> {
     // 0. 用户在设置里指定了代理地址：只用它
     if let Some(url) = policy_url() {
-        return Some(url);
+        return Some((url, "setting"));
     }
     // 1. Check current process env vars (set by VPN/Clash when running)
     let from_env = std::env::var("https_proxy")
@@ -187,14 +192,11 @@ pub(crate) fn resolve_proxy_url() -> Option<String> {
         .or_else(|| std::env::var("HTTP_PROXY").ok());
     if let Some(url) = from_env {
         if !url.is_empty() {
-            return Some(url);
+            return Some((url, "env"));
         }
     }
-    // 4. Probe common local proxy ports (Clash 7890, Surge 6152, SOCKS 1080)
-    if let Some(url) = probe_local_proxy() {
-        return Some(url);
-    }
-    None
+    // 2. Probe common local proxy ports (Clash 7890, Surge 6152, SOCKS 1080)
+    probe_local_proxy().map(|url| (url, "probe"))
 }
 
 /// Check if a proxy endpoint is actually reachable (TCP connect with 1s timeout).
