@@ -282,7 +282,8 @@ export interface GuardProgram {
 /** 网络与安全状态 */
 export interface NetGuardStatus {
   proxyUrl: string | null;
-  proxySource: 'setting' | 'env' | 'probe' | 'none';
+  /** config：远程主机的 CLI 配置 settings.json（只有远端检测会返回） */
+  proxySource: 'setting' | 'config' | 'env' | 'probe' | 'none';
   proxyReachable: boolean;
   strict: boolean;
   /** Windows 系统代理，未开启为 null */
@@ -777,6 +778,9 @@ export const bridge = {
 
   /** 网络与安全状态：代理、系统代理、防火墙覆盖情况、经代理访问 Anthropic 的结果 */
   getNetGuardStatus: () => invoke<NetGuardStatus>('get_net_guard_status'),
+
+  /** 远程主机的网络与安全状态（经 ssh 在远端只读检测） */
+  getRemoteNetStatus: (hostId: string) => invoke<NetGuardStatus>('get_remote_net_status', { hostId }),
 
   /** 重建「ClaudeDeck 防泄漏」防火墙规则（会弹出 UAC），返回写入的规则数 */
   repairFirewallRules: () => invoke<number>('repair_firewall_rules'),

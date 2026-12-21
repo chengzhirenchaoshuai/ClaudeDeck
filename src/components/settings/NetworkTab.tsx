@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { bridge, type NetGuardStatus } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
 import { Row, Section, Toggle } from './GeneralTab';
@@ -11,6 +12,11 @@ function Badge({ level, children }: { level: 'ok' | 'warn' | 'bad'; children: Re
   const color = level === 'ok' ? 'text-green-500' : level === 'warn' ? 'text-amber-500' : 'text-red-500';
   const mark = level === 'ok' ? '✓' : level === 'warn' ? '!' : '✗';
   return <span className={`text-[12px] font-medium ${color}`}>{mark} {children}</span>;
+}
+
+/** 不需要用户处理的中性状态 */
+function Muted({ children }: { children: ReactNode }) {
+  return <span className="text-[12px] text-text-secondary">{children}</span>;
 }
 
 /** 把经代理访问 Anthropic 的结果翻译成结论 */
@@ -86,6 +92,146 @@ export function FirewallCoverageNotice() {
   );
 }
 
+/** 防火墙一行下方的程序列表 */
+function ProgramList({ programs }: { programs: NetGuardStatus['programs'] }) {
+  const t = useT();
+  return (
+    <div className="mt-2 space-y-1">
+      {programs.map((p) => (
+        <div key={p.path} className="flex items-center justify-between gap-3 text-[11px]">
+          <span className="min-w-0 truncate text-text-tertiary" title={p.path}>
+            {p.kind === 'app' ? 'ClaudeDeck' : 'CLI'}{p.inUse ? `（${t('net.inUse')}）` : ''} · {p.path}
+          </span>
+          <span className="shrink-0">
+            {!p.blockable
+              ? <Badge level="warn">{t('net.notBlockable')}</Badge>
+              : p.covered
+                ? <Badge level="ok">{t('net.covered')}</Badge>
+                : <Badge level="bad">{t('net.uncovered')}</Badge>}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * 一台机器（本机或远程主机）的连接状态。
+ * 本机没装 CLI、或当前处于远程环境时，claude 不在本机运行，没有代理是正常情况，只作中性提示。
+ */
+function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = false, hasRemoteHosts = false }: {
+  title: string;
+  load: () => Promise<NetGuardStatus>;
+  /** 变化时自动重新检测 */
+  recheckKey: string;
+  remote?: boolean;
+  inRemoteEnv?: boolean;
+  hasRemoteHosts?: boolean;
+}) {
+  const t = useT();
+  const [status, setStatus] = useState<NetGuardStatus | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setStatus(await load());
+    } catch (e) {
+      // 清掉旧结果，避免连不上时还显示上一次的“可用”
+      setStatus(null);
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [load]);
+  // 打开页面和修改代理设置后自动检测一次（设置推送给后端是异步的，稍等再测）
+  useEffect(() => {
+    const timer = setTimeout(refresh, 300);
+    return () => clearTimeout(timer);
+  }, [refresh, recheckKey]);
+
+  const api = status ? apiVerdict(status.api, t) : null;
+  const proxyOk = !!status?.proxyUrl && status.proxyReachable;
+  const localUnused = !remote && !!status && !status.proxyUrl
+    && (inRemoteEnv || (hasRemoteHosts && !status.programs.some((p) => p.kind === 'cli')));
+
+  return (
+    <section>
+      <div className="mb-1.5 flex items-center justify-between gap-3">
+        <h3 className="min-w-0 truncate text-[12px] font-medium text-text-tertiary">{title}</h3>
+        <button
+          onClick={refresh}
+          disabled={loading}
+          className="shrink-0 text-[12px] text-accent hover:underline disabled:opacity-50"
+        >
+          {loading ? t('net.checking') : t('net.recheck')}
+        </button>
+      </div>
+      <div className="rounded-xl border border-border-subtle px-4 divide-y divide-border-subtle">
+        {error && <div className="py-3 text-[12px] text-red-500 break-words">{error}</div>}
+        {!status && !error && <div className="py-3 text-[12px] text-text-tertiary">{t('net.checking')}</div>}
+        {status && (
+          <>
+            <Row
+              title={t('net.proxy')}
+              hint={status.proxyUrl ? `${status.proxyUrl}（${t(`net.source.${status.proxySource}`)}）` : t('net.proxyNone')}
+            >
+              {proxyOk
+                ? <Badge level="ok">{t('net.reachable')}</Badge>
+                : localUnused
+                  ? <Muted>{t('net.localUnused')}</Muted>
+                  : <Badge level={status.strict ? 'warn' : 'bad'}>
+                      {status.strict ? t('net.blockedStrict') : t('net.unreachableDirect')}
+                    </Badge>}
+            </Row>
+            <Row title={t('net.api')} hint={t('net.apiHint')}>
+              {localUnused
+                ? <Muted>{t('net.notChecked')}</Muted>
+                : api && <Badge level={api.level}>{api.text}</Badge>}
+            </Row>
+            <Row title={t('net.systemProxy')} hint={t('net.systemProxyHint')}>
+              <Muted>{status.systemProxy ?? t('net.off')}</Muted>
+            </Row>
+            <Row
+              title={t('net.firewall')}
+              hint={status.firewallError ?? t(remote ? 'net.firewallRemoteHint' : 'net.firewallHint')}
+              below={status.programs.length > 0 && !(remote && status.firewallError)
+                ? <ProgramList programs={status.programs} />
+                : undefined}
+            >
+              {status.firewallEnabled === false
+                ? <Badge level="bad">{t('net.firewallOff')}</Badge>
+                : !remote
+                  ? <RepairButton
+                      onDone={refresh}
+                      label={uncoveredPrograms(status).length > 0 ? t('net.repair') : t('net.rebuild')}
+                    />
+                  : status.firewallError
+                    ? <Badge level="warn">{t('net.queryFailed')}</Badge>
+                    : status.programs.length === 0 && <Badge level="warn">{t('net.remoteCliMissing')}</Badge>}
+            </Row>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** 远程主机的连接状态：claude 在那台机器上运行，代理和防火墙都以它为准 */
+function RemoteStatusSection({ hostId, recheckKey }: { hostId: string; recheckKey: string }) {
+  const t = useT();
+  const load = useCallback(() => bridge.getRemoteNetStatus(hostId), [hostId]);
+  return (
+    <StatusSection
+      remote
+      title={t('net.section.remote').replace('{host}', hostId)}
+      load={load}
+      recheckKey={recheckKey}
+    />
+  );
+}
+
 export function NetworkTab() {
   const t = useT();
   const proxyUrl = useSettingsStore((s) => s.proxyUrl);
@@ -99,29 +245,23 @@ export function NetworkTab() {
     if (proxyDraft.trim() !== proxyUrl) setProxyUrl(proxyDraft);
   };
 
-  const [status, setStatus] = useState<NetGuardStatus | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      setStatus(await bridge.getNetGuardStatus());
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-  // 打开页面和修改代理设置后自动检测一次（设置推送给后端是异步的，稍等再测）
-  useEffect(() => {
-    const timer = setTimeout(refresh, 300);
-    return () => clearTimeout(timer);
-  }, [refresh, proxyUrl, proxyStrict]);
-
-  const sourceLabel = (s: NetGuardStatus['proxySource']) => t(`net.source.${s}`);
-  const api = status ? apiVerdict(status.api, t) : null;
-  const missing = uncoveredPrograms(status);
+  const remoteHosts = useSessionStore((st) => st.remoteHosts);
+  const activeEnv = useSettingsStore((st) => st.activeEnv);
+  const isRemote = remoteHosts.some((h) => h.id === activeEnv);
+  // 当前所在的远程主机排在最前
+  const hosts = [...remoteHosts].sort((a, b) => Number(b.id === activeEnv) - Number(a.id === activeEnv));
+  // 修改代理设置后重新检测
+  const recheckKey = `${proxyUrl}|${proxyStrict}`;
+  const local = (
+    <StatusSection
+      key="local"
+      title={hosts.length > 0 ? t('net.section.local') : t('net.section.status')}
+      load={bridge.getNetGuardStatus}
+      recheckKey={recheckKey}
+      inRemoteEnv={isRemote}
+      hasRemoteHosts={hosts.length > 0}
+    />
+  );
 
   return (
     <div className="space-y-6 max-w-[640px]">
@@ -144,69 +284,10 @@ export function NetworkTab() {
         </Row>
       </Section>
 
-      <section>
-        <div className="mb-1.5 flex items-center justify-between">
-          <h3 className="text-[12px] font-medium text-text-tertiary">{t('net.section.status')}</h3>
-          <button
-            onClick={refresh}
-            disabled={loading}
-            className="text-[12px] text-accent hover:underline disabled:opacity-50"
-          >
-            {loading ? t('net.checking') : t('net.recheck')}
-          </button>
-        </div>
-        <div className="rounded-xl border border-border-subtle px-4 divide-y divide-border-subtle">
-          {error && <div className="py-3 text-[12px] text-red-500">{error}</div>}
-          {!status && !error && <div className="py-3 text-[12px] text-text-tertiary">{t('net.checking')}</div>}
-          {status && (
-            <>
-              <Row
-                title={t('net.proxy')}
-                hint={status.proxyUrl ? `${status.proxyUrl}（${sourceLabel(status.proxySource)}）` : t('net.proxyNone')}
-              >
-                {status.proxyUrl && status.proxyReachable
-                  ? <Badge level="ok">{t('net.reachable')}</Badge>
-                  : <Badge level={status.strict ? 'warn' : 'bad'}>
-                      {status.strict ? t('net.blockedStrict') : t('net.unreachableDirect')}
-                    </Badge>}
-              </Row>
-              <Row title={t('net.api')} hint={t('net.apiHint')}>
-                {api && <Badge level={api.level}>{api.text}</Badge>}
-              </Row>
-              <Row title={t('net.systemProxy')} hint={t('net.systemProxyHint')}>
-                <span className="text-[12px] text-text-secondary">{status.systemProxy ?? t('net.off')}</span>
-              </Row>
-              <Row
-                title={t('net.firewall')}
-                hint={status.firewallError ?? t('net.firewallHint')}
-                below={(
-                  <div className="mt-2 space-y-1">
-                    {status.programs.map((p) => (
-                      <div key={p.path} className="flex items-center justify-between gap-3 text-[11px]">
-                        <span className="min-w-0 truncate text-text-tertiary" title={p.path}>
-                          {p.kind === 'app' ? 'ClaudeDeck' : 'CLI'}{p.inUse ? `（${t('net.inUse')}）` : ''} · {p.path}
-                        </span>
-                        <span className="shrink-0">
-                          {!p.blockable
-                            ? <Badge level="warn">{t('net.notBlockable')}</Badge>
-                            : p.covered
-                              ? <Badge level="ok">{t('net.covered')}</Badge>
-                              : <Badge level="bad">{t('net.uncovered')}</Badge>}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              >
-                {status.firewallEnabled === false
-                  ? <Badge level="bad">{t('net.firewallOff')}</Badge>
-                  : <RepairButton onDone={refresh} label={missing.length > 0 ? t('net.repair') : t('net.rebuild')} />}
-              </Row>
-            </>
-          )}
-        </div>
-        <p className="mt-2 text-[11px] text-text-tertiary leading-relaxed">{t('net.clashTip')}</p>
-      </section>
+      {!isRemote && local}
+      {hosts.map((h) => <RemoteStatusSection key={h.id} hostId={h.id} recheckKey={recheckKey} />)}
+      {isRemote && local}
+      <p className="text-[11px] text-text-tertiary leading-relaxed">{t('net.clashTip')}</p>
     </div>
   );
 }

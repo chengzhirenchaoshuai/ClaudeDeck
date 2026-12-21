@@ -148,14 +148,12 @@ fn quote_cmd_arg(arg: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// 远端启动 claude 前的代理处理，与本机 `network::child_proxy_env` 的策略对应：
-/// CLI 不读 Windows 系统代理，不注入就会直连（被防火墙拦下时会话一直重试，界面没有回应）。
+/// 在远端机器上找代理，启动 claude 和「网络与安全」页的远端检测共用。
+/// 结果放在 `$proxy`、`$source`（config/env/probe/none）、`$reachable`。
 ///
-/// 代理在远端机器上找，本机设置里的代理地址对远端没有意义。依次取：远端环境变量、
-/// 远端 CLI 配置 settings.json 的 env（CLI 会用它覆盖环境变量，所以优先）、常用端口探测。
-/// `__STRICT__` 替换为 `$true`/`$false`：严格模式下没有可用代理就报错退出，不启动 claude。
-/// 错误信息直接写 UTF-8 字节：没有控制台时 PowerShell 按系统代码页输出，中文会乱码。
-const REMOTE_PROXY_SCRIPT: &str = r#"
+/// 本机设置里的代理地址对远端没有意义，所以在远端依次取：CLI 配置 settings.json 的 env
+/// （CLI 会用它覆盖环境变量，所以优先）、环境变量、常用端口探测。
+const REMOTE_PROXY_DETECT: &str = r#"
 function Test-ProxyPort($url) {
   $c = New-Object System.Net.Sockets.TcpClient
   try {
@@ -165,39 +163,113 @@ function Test-ProxyPort($url) {
 }
 $names = 'https_proxy', 'all_proxy', 'http_proxy'
 $proxy = $null
+$source = 'none'
+$reachable = $false
 try {
   $root = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
   $cfg = ([IO.File]::ReadAllText((Join-Path $root 'settings.json')) | ConvertFrom-Json).env
-  foreach ($n in $names) { if (-not $proxy) { $proxy = $cfg.$n } }
+  foreach ($n in $names) { if (-not $proxy -and $cfg.$n) { $proxy = $cfg.$n; $source = 'config' } }
 } catch {}
-foreach ($n in $names) { if (-not $proxy) { $proxy = [Environment]::GetEnvironmentVariable($n) } }
-$fail = $null
+foreach ($n in $names) {
+  $v = [Environment]::GetEnvironmentVariable($n)
+  if (-not $proxy -and $v) { $proxy = $v; $source = 'env' }
+}
 if ($proxy) {
-  if (__STRICT__ -and -not (Test-ProxyPort $proxy)) { $fail = '远程主机上配置的代理连不上' }
+  $reachable = Test-ProxyPort $proxy
 } else {
   $probes = foreach ($url in 'http://127.0.0.1:7890', 'http://127.0.0.1:7897', 'http://127.0.0.1:6152', 'socks5://127.0.0.1:1080') {
     $c = New-Object System.Net.Sockets.TcpClient
     [pscustomobject]@{ Url = $url; Client = $c; Wait = $c.BeginConnect('127.0.0.1', ([Uri]$url).Port, $null, $null).AsyncWaitHandle }
   }
   foreach ($p in $probes) {
-    if (-not $proxy -and $p.Wait.WaitOne(300) -and $p.Client.Connected) { $proxy = $p.Url }
+    if (-not $proxy -and $p.Wait.WaitOne(300) -and $p.Client.Connected) { $proxy = $p.Url; $source = 'probe'; $reachable = $true }
     $p.Client.Close()
   }
-  if ($proxy) {
-    $env:HTTPS_PROXY = $proxy
-    $env:HTTP_PROXY = $proxy
-    if ($proxy -like 'socks*') { $env:ALL_PROXY = $proxy }
-  } elseif (__STRICT__) { $fail = '远程主机上没有找到可用的代理' }
 }
-if ($fail) {
+"#;
+
+/// 远端启动 claude 前的代理处理（接在 `REMOTE_PROXY_DETECT` 之后），与本机
+/// `network::child_proxy_env` 的策略对应：CLI 不读 Windows 系统代理，不注入就会直连
+/// （被防火墙拦下时会话一直重试，界面没有回应）。
+///
+/// `__STRICT__` 替换为 `$true`/`$false`：严格模式下没有可用代理就报错退出，不启动 claude。
+/// 错误信息直接写 UTF-8 字节：没有控制台时 PowerShell 按系统代码页输出，中文会乱码。
+const REMOTE_PROXY_APPLY: &str = r#"
+if (__STRICT__ -and -not $reachable) {
+  $fail = if ($proxy) { '远程主机上配置的代理连不上' } else { '远程主机上没有找到可用的代理' }
   $b = [Text.Encoding]::UTF8.GetBytes($fail + '，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动 Clash 等代理软件。' + "`n")
   $e = [Console]::OpenStandardError()
   $e.Write($b, 0, $b.Length)
   $e.Flush()
   exit 1
 }
+if ($source -eq 'probe') {
+  $env:HTTPS_PROXY = $proxy
+  $env:HTTP_PROXY = $proxy
+  if ($proxy -like 'socks*') { $env:ALL_PROXY = $proxy }
+}
 if (-not $env:NO_PROXY) { $env:NO_PROXY = 'localhost,127.0.0.1,::1' }
 "#;
+
+/// 「网络与安全」页的远端检测（接在 `REMOTE_PROXY_DETECT` 之后），输出字段与本机的
+/// `net_guard::NetGuardStatus` 相同。只读，不改远端防火墙（改规则要在远端桌面上确认 UAC）。
+/// 访问 Anthropic 只在代理可用时进行，且固定走该代理：清掉 NO_PROXY 防止被绕过；
+/// --ssl-no-revoke 避免系统为查证书吊销另外直连。
+const REMOTE_NET_STATUS: &str = r#"
+$api = $null
+if ($reachable) {
+  $env:NO_PROXY = $null
+  $r = [string](& curl.exe -q -s -o NUL --ssl-no-revoke --connect-timeout 8 --max-time 12 -x $proxy -w '%{http_code};%{time_total};%{errormsg}' https://api.anthropic.com/v1/models)
+  $f = $r.Split(';', 3)
+  $status = $null
+  $err = $null
+  $ms = 0
+  if ($f.Count -ge 2) { $ms = [int](1000 * [double]::Parse($f[1], [Globalization.CultureInfo]::InvariantCulture)) }
+  if ($f[0] -match '^[1-9]\d\d$') { $status = [int]$f[0] } else { $err = if ($f.Count -ge 3 -and $f[2]) { $f[2] } else { 'curl: ' + $LASTEXITCODE } }
+  $api = [pscustomobject]@{ status = $status; error = $err; millis = $ms }
+}
+$enabled = $null
+$fwError = $null
+$blocked = @()
+try {
+  $fw = New-Object -ComObject HNetCfg.FwPolicy2 -ErrorAction Stop
+  $enabled = $true
+  foreach ($t in 1, 2, 4) { if (($fw.CurrentProfileTypes -band $t) -and -not $fw.FirewallEnabled($t)) { $enabled = $false } }
+  # 方向 2 = 出站，动作 0 = 阻止
+  $blocked = @($fw.Rules | Where-Object { $_.Enabled -and $_.Direction -eq 2 -and $_.Action -eq 0 -and $_.ApplicationName } | ForEach-Object { $_.ApplicationName })
+} catch { $fwError = [string]$_.Exception.Message }
+# 远程会话实际启动的就是 PATH 里的这个 claude
+$programs = @()
+$cli = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($cli) {
+  $programs += [pscustomobject]@{ path = $cli.Source; kind = 'cli'; inUse = $true; blockable = ($cli.Source -like '*.exe'); covered = ($blocked -contains $cli.Source) }
+}
+$is = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+$sys = $null
+if ($is.ProxyEnable -eq 1 -and $is.ProxyServer) { $sys = [string]$is.ProxyServer }
+Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy; proxySource = $source; proxyReachable = $reachable; systemProxy = $sys; firewallEnabled = $enabled; firewallError = $fwError; programs = @($programs); api = $api }) -Depth 4 -Compress)
+"#;
+
+/// 远端的网络与安全状态：代理、经代理访问 Anthropic、防火墙是否拦截远端 CLI。
+#[tauri::command]
+pub async fn get_remote_net_status(host_id: String) -> Result<Value, String> {
+    let host = find_host(&host_id)?;
+    let script = format!("{}{}", REMOTE_PROXY_DETECT, REMOTE_NET_STATUS);
+    let (stdout, stderr, code) =
+        run_remote(&host, &powershell_command(&script), Duration::from_secs(45)).await?;
+    if code != 0 {
+        return Err(if stderr.trim().is_empty() {
+            format!("检测远程主机失败（退出码 {}）", code)
+        } else {
+            stderr.trim().to_string()
+        });
+    }
+    let mut status: Value = serde_json::from_str(stdout.trim().trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("解析远程主机状态失败: {}", e))?;
+    // 是否禁止直连由发起会话的本机决定，见 build_remote_claude_command 的 strict_proxy
+    status["strict"] = Value::Bool(crate::proxy_strict());
+    Ok(status)
+}
 
 /// 构造在远端执行的命令：切换目录、设置环境变量后启动 claude。
 /// 远端 claude 使用远端自己的配置（settings.json、MCP、skills 等）。
@@ -215,7 +287,7 @@ if (-not $env:NO_PROXY) { $env:NO_PROXY = 'localhost,127.0.0.1,::1' }
 /// 解析脚本时就不认 `&&`（报“&& 不是此版本中的有效语句分隔符”），`--%` 也挡不住，
 /// 整段脚本解析失败、claude 根本没启动，用户只看到一串 `#< CLIXML`。
 ///
-/// `strict_proxy`：远端没有可用代理时禁止直连，见 `REMOTE_PROXY_SCRIPT`。
+/// `strict_proxy`：远端没有可用代理时禁止直连，见 `REMOTE_PROXY_APPLY`。
 pub fn build_remote_claude_command(
     remote_path: &str,
     env: &[(&str, &str)],
@@ -235,7 +307,9 @@ pub fn build_remote_claude_command(
         }
         script.push_str(&format!("$env:{} = {}\n", key, ps_quote(value)));
     }
-    script.push_str(&REMOTE_PROXY_SCRIPT.replace("__STRICT__", if strict_proxy { "$true" } else { "$false" }));
+    script.push_str(&compact_script(REMOTE_PROXY_DETECT));
+    let apply = REMOTE_PROXY_APPLY.replace("__STRICT__", if strict_proxy { "$true" } else { "$false" });
+    script.push_str(&compact_script(&apply));
     let mut claude = String::from("claude");
     for arg in args {
         claude.push(' ');
@@ -243,7 +317,17 @@ pub fn build_remote_claude_command(
     }
     script.push_str(&format!("cmd /c --% {}\n", claude));
     script.push_str("exit $LASTEXITCODE\n");
-    Ok(powershell_command(&script))
+    Ok(encode_powershell(&script))
+}
+
+/// 去掉缩进、空行和整行注释，缩短命令：远端默认 shell 是 cmd.exe 时整条命令限 8191 个字符，
+/// 而脚本每个字符编码后约占 2.7 个。不能用于含多行字符串的脚本。
+fn compact_script(script: &str) -> String {
+    script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .fold(String::new(), |out, l| out + l + "\n")
 }
 
 /// PowerShell 单引号字符串字面量（单引号内只需把 ' 写成 ''）
@@ -294,8 +378,12 @@ function Out-AsciiJson($json) {
 
 /// 把 PowerShell 脚本编码为 -EncodedCommand 形式的远端命令，避免经 cmd 传递时的引号转义问题。
 fn powershell_command(script: &str) -> String {
+    encode_powershell(&format!("{}{}", PS_ASCII_HELPER, script))
+}
+
+/// 只编码、不带 `PS_ASCII_HELPER`：启动 claude 的脚本用不到它，省下长度（见 `compact_script`）
+fn encode_powershell(script: &str) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let script = format!("{}{}", PS_ASCII_HELPER, script);
     let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     format!(
         "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
@@ -2032,10 +2120,33 @@ mod tests {
         for (strict, literal) in [(true, "$true"), (false, "$false")] {
             let script = decode_encoded_command(&build_remote_claude_command("C:/p", &[], &[], strict).unwrap());
             assert!(!script.contains("__STRICT__"));
-            assert!(script.contains(&format!("elseif ({})", literal)));
+            assert!(script.contains(&format!("if ({} -and -not $reachable)", literal)));
             // 代理必须在启动 claude 之前设好
             assert!(script.find("$env:HTTPS_PROXY = $proxy").unwrap() < script.find("cmd /c --% claude").unwrap());
         }
+    }
+
+    /// 远端默认 shell 是 cmd.exe 时，整条命令不能超过 8191 个字符
+    #[test]
+    fn build_command_fits_cmd_line_limit() {
+        let args: Vec<String> = [
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--include-partial-messages", "--replay-user-messages", "--permission-mode", "bypassPermissions",
+            "--permission-prompt-tool", "stdio", "--settings", r#"{"alwaysThinkingEnabled":true}"#,
+            "--resume", "00000000-0000-0000-0000-000000000000",
+            "--resume-session-at", "00000000-0000-0000-0000-000000000000", "--fork-session",
+            "--model", "claude-opus-4-20250514[1m]",
+        ].iter().map(|s| s.to_string()).collect();
+        let env = [
+            ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1"),
+            ("CLAUDE_CODE_ENTRYPOINT", "claude-desktop"),
+            ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "64000"),
+            ("CLAUDE_CODE_EFFORT_LEVEL", "medium"),
+            ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "true"),
+        ];
+        let path = format!("C:/{}", "p".repeat(120));
+        let len = build_remote_claude_command(&path, &env, &args, true).unwrap().len();
+        assert!(len < 7600, "命令长度 {}，要给更长的路径留余量", len);
     }
 
     #[test]
@@ -2045,8 +2156,8 @@ mod tests {
         // PowerShell 单引号字符串里 ' 要写成 ''，否则路径/变量值能截断字符串注入命令
         assert!(script.contains(r"Set-Location -LiteralPath 'C:\Users\O''Brien\proj'"));
         assert!(script.contains("$env:TOKEN = 'it''s'"));
-        // 所有远端脚本都带上 ASCII JSON 辅助函数
-        assert!(script.starts_with(PS_ASCII_HELPER));
+        // 其余远端脚本都带上 ASCII JSON 辅助函数
+        assert!(decode_encoded_command(&powershell_command("x")).starts_with(PS_ASCII_HELPER));
     }
 
     #[test]
