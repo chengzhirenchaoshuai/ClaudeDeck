@@ -129,6 +129,7 @@ pub(crate) async fn start_claude_session(
             &remote_path,
             &remote_env,
             &remote_args,
+            proxy_strict(),
         )?;
         let mut cmd = commands::remote::ssh_command(&host);
         cmd.arg(&remote_cmd)
