@@ -18,6 +18,42 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.8.9',
+    date: '2026-12-22',
+    highlights: {
+      zh: ['修复经 ssh 远程发消息没有回应：远程主机上的代理现在会传给 claude'],
+      en: ['Fixed remote (ssh) sessions not responding: the proxy on the remote host is now passed to claude'],
+    },
+    categories: [
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            '远程会话在远程主机上找代理并传给 claude；开着禁止直连且没有可用代理时直接显示原因',
+            '远程启动命令过长可能导致会话起不来',
+          ],
+          en: [
+            'Remote sessions find the proxy on the remote host and pass it to claude; with direct connections blocked and no proxy, the reason is shown',
+            'An overly long remote launch command could stop the session from starting',
+          ],
+        },
+      },
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: [
+            '「网络与安全」页单独显示每台远程主机的代理、Anthropic 连通性和防火墙状态',
+            '本机只用来远程时，没开代理不再显示警告',
+          ],
+          en: [
+            'Network & Security shows the proxy, Anthropic reachability and firewall status of each remote host',
+            'No more warnings about a missing local proxy when this computer is only used for remote sessions',
+          ],
+        },
+      },
+    ],
+  },
+  {
     version: '1.8.8',
     date: '2026-12-20',
     highlights: {
