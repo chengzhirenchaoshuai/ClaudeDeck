@@ -403,15 +403,32 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// 托盘右键菜单。文字由前端按界面语言传入（`set_tray_labels`）；前端加载前用默认语言（中文）的文字。
+fn build_tray_menu<M: tauri::Manager<tauri::Wry>>(
+    manager: &M,
+    show_label: &str,
+    quit_label: &str,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+    let show = MenuItem::with_id(manager, "tray-show", show_label, true, None::<&str>)?;
+    let quit = MenuItem::with_id(manager, "tray-quit", quit_label, true, None::<&str>)?;
+    Menu::with_items(manager, &[&show, &quit])
+}
+
+/// 切换界面语言后，按新语言重建托盘菜单
+#[tauri::command]
+fn set_tray_labels(app: AppHandle, show: String, quit: String) -> Result<(), String> {
+    let Some(tray) = app.tray_by_id("main") else { return Ok(()) };
+    let menu = build_tray_menu(&app, &show, &quit).map_err(|e| e.to_string())?;
+    tray.set_menu(Some(menu)).map_err(|e| e.to_string())
+}
+
 /// 创建系统托盘图标：左键显示主窗口，右键菜单提供“显示 / 退出”。
 /// 退出交给前端处理（前端知道有哪些任务在运行，需要先确认并有序收尾）。
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let show = MenuItem::with_id(app, "tray-show", "显示 ClaudeDeck", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = build_tray_menu(app, "显示 ClaudeDeck", "退出")?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../../assets/icons/tray.png"))?;
 
     TrayIconBuilder::with_id("main")
@@ -539,6 +556,7 @@ pub fn run() {
             commands::sessions::load_session_tail,
             commands::sessions::list_terminal_sessions,
             get_claude_config_paths,
+            set_tray_labels,
             commands::usage::get_usage_stats,
             commands::providers::get_provider_balance,
             commands::session_process::shutdown_all_sessions,

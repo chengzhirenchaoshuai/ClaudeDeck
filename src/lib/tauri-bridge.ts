@@ -672,6 +672,10 @@ export const bridge = {
   getClaudeConfigPaths: () =>
     invoke<{ configDir: string; claudeJson: string }>('get_claude_config_paths'),
 
+  /** 按当前界面语言重建托盘右键菜单 */
+  setTrayLabels: (show: string, quit: string) =>
+    invoke<void>('set_tray_labels', { show, quit }),
+
   exportSessionMarkdown: (path: string, outputPath: string) =>
     invoke<void>('export_session_markdown', { path, outputPath }),
 

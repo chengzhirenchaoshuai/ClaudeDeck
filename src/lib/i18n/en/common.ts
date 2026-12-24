@@ -1,4 +1,4 @@
-// 通用：确认框、窗口、错误提示、网络、模型、环境、项目、模式、账号、欢迎页、Markdown、导出（英文）
+// 通用：确认框、窗口、托盘、错误提示、网络、模型、环境、项目、模式、账号、欢迎页、Markdown、导出（英文）
 import type zh from '../zh/common';
 
 export default {
@@ -43,6 +43,9 @@ export default {
   'window.maximize': 'Maximize',
   'window.restore': 'Restore Down',
   'window.close': 'Close',
+  // 托盘右键菜单（后端在前端加载前用这两条的中文作默认值，见 lib.rs 的 setup_tray）
+  'tray.show': 'Show ClaudeDeck',
+  'tray.quit': 'Quit',
 
   // 导出会话（/export 命令、会话右键菜单）
   'export.success': 'Exported to',

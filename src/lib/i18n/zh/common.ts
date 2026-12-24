@@ -1,4 +1,4 @@
-// 通用：确认框、窗口、错误提示、网络、模型、环境、项目、模式、账号、欢迎页、Markdown、导出（中文）
+// 通用：确认框、窗口、托盘、错误提示、网络、模型、环境、项目、模式、账号、欢迎页、Markdown、导出（中文）
 
 export default {
   // Common
@@ -42,6 +42,9 @@ export default {
   'window.maximize': '最大化',
   'window.restore': '向下还原',
   'window.close': '关闭',
+  // 托盘右键菜单（后端在前端加载前用这两条的中文作默认值，见 lib.rs 的 setup_tray）
+  'tray.show': '显示 ClaudeDeck',
+  'tray.quit': '退出',
 
   // 导出会话（/export 命令、会话右键菜单）
   'export.success': '已导出到',

@@ -148,6 +148,11 @@ function App() {
     return disposableListen(listen('tray:quit-requested', () => { void requestQuit(tRef.current); }));
   }, []);
 
+  // 托盘菜单文字跟随界面语言：启动时和切换语言后（t 随语言变化）按当前语言重建
+  useEffect(() => {
+    bridge.setTrayLabels(t('tray.show'), t('tray.quit')).catch(() => {});
+  }, [t]);
+
   // 应用不在最前时，会话结束会在任务栏图标上显示数字提醒
   useTaskbarBadge();
 
