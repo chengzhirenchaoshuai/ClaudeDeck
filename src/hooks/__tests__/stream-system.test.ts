@@ -85,6 +85,31 @@ describe('handleSystemMessage', () => {
     });
   });
 
+  describe('status：压缩进度', () => {
+    const phase = () => tabOf(TAB).activityStatus.phase;
+
+    it('status=compacting 时显示正在压缩，压缩结束回到思考', () => {
+      useChatStore.getState().setActivityStatus(TAB, { phase: 'thinking' });
+      handleSystemMessage(ctx, system('status', { status: 'compacting' }));
+      expect(phase()).toBe('compacting');
+      handleSystemMessage(ctx, system('status', { status: null, compact_result: 'success' }));
+      expect(phase()).toBe('thinking');
+    });
+
+    it('requesting 等其他状态不改动非压缩阶段', () => {
+      useChatStore.getState().setActivityStatus(TAB, { phase: 'writing' });
+      handleSystemMessage(ctx, system('status', { status: 'requesting' }));
+      expect(phase()).toBe('writing');
+    });
+
+    it('CLI 自己发起的压缩失败：在对话里提示错误', () => {
+      handleSystemMessage(ctx, system('status', { status: null, compact_result: 'failed', compact_error: 'prompt too long' }));
+      const last = lastMessage();
+      expect(last).toMatchObject({ role: 'system', type: 'text' });
+      expect(last?.content).toContain('prompt too long');
+    });
+  });
+
   describe('后台任务面板', () => {
     const tasks = () => useBackgroundTaskStore.getState().tasksByTab.get(TAB) ?? [];
     beforeEach(() => {

@@ -114,8 +114,11 @@ export interface SystemMessage extends StreamMessageBase {
   task_type?: string;
   /** task_started：false 表示前台阻塞运行（不是后台任务） */
   is_backgrounded?: boolean;
-  /** task_notification：任务结束的方式（status 子类型的 status 字段另有含义，这里放宽为 string） */
-  status?: string;
+  /** task_notification：任务结束的方式；status 子类型里是 'compacting' | 'requesting' | null，这里放宽为 string */
+  status?: string | null;
+  /** status：压缩结束（status 从 compacting 变回来）时带上压缩结果 */
+  compact_result?: 'success' | 'failed';
+  compact_error?: string;
   /** task_notification：结束摘要 */
   summary?: string;
   /** task_updated：变化的字段 */

@@ -181,7 +181,8 @@ export interface SessionMeta {
 
 export type SessionStatus = 'idle' | 'running' | 'completed' | 'error';
 
-export type ActivityPhase = 'idle' | 'thinking' | 'writing' | 'tool' | 'awaiting' | 'completed' | 'error';
+/** compacting：CLI 正在压缩上下文（status 事件 status=compacting，含 CLI 自己触发的自动压缩） */
+export type ActivityPhase = 'idle' | 'thinking' | 'writing' | 'tool' | 'awaiting' | 'compacting' | 'completed' | 'error';
 
 export interface ActivityStatus {
   phase: ActivityPhase;

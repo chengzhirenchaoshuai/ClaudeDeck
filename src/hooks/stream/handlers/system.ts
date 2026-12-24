@@ -7,6 +7,7 @@ import { formatErrorForUser } from '../errors';
 import { persistTokenState } from '../token-state';
 import { type SystemMessage } from '../../../lib/stream-message';
 import { createCompactNotice } from '../../../lib/compact-notice';
+import { t } from '../../../lib/i18n';
 import { type StreamContext } from '../context';
 
 export function handleSystemMessage(ctx: StreamContext, msg: SystemMessage): void {
@@ -56,14 +57,32 @@ export function handleSystemMessage(ctx: StreamContext, msg: SystemMessage): voi
       useBackgroundTaskStore.getState().recordStart(msg.task_id, { toolUseId: msg.tool_use_id, startedAt: Date.now(), command });
     }
   } else if (msg.subtype === 'task_notification') {
-    if (msg.task_id) useBackgroundTaskStore.getState().applyNotification(tabId, msg.task_id, msg.status, msg.summary);
+    if (msg.task_id) useBackgroundTaskStore.getState().applyNotification(tabId, msg.task_id, msg.status ?? undefined, msg.summary);
   } else if (msg.subtype === 'task_updated') {
     if (msg.task_id && msg.patch) useBackgroundTaskStore.getState().applyPatch(tabId, msg.task_id, msg.patch);
   } else if (msg.subtype === 'task_progress') {
     // 进度（子代理的 token 数、最近用的工具）：面板暂不显示
   } else if (msg.subtype === 'status') {
-    // Session status updates (e.g. "requesting") — informational, silently tracked
-    // We don't surface these as user-visible messages; they're internal CLI state
+    // status=compacting：CLI 开始压缩上下文（包括 CLI 自己触发的自动压缩，期间没有其他输出），
+    // 活动指示器改显示“正在压缩上下文”，否则用户只看到一直转圈。
+    // 压缩结束时 CLI 再发一条 status（null 或 requesting）并带上 compact_result。
+    const current = useChatStore.getState().getTab(tabId)?.activityStatus;
+    if (msg.status === 'compacting') {
+      if (current?.phase !== 'compacting') ctx.setActivityStatus({ phase: 'compacting' });
+    } else if (current?.phase === 'compacting') {
+      ctx.setActivityStatus({ phase: 'thinking' });
+    }
+    // 压缩失败：从应用处理卡片发起的 /compact 由卡片和 result 处理，这里只提示 CLI 自己发起的
+    if (msg.compact_result === 'failed'
+      && !useChatStore.getState().getTab(tabId)?.sessionMeta?.pendingCommandMsgId) {
+      addMessage({
+        id: generateMessageId(),
+        role: 'system',
+        type: 'text',
+        content: t('compact.failed').replace('{error}', msg.compact_error || 'unknown error'),
+        timestamp: Date.now(),
+      });
+    }
   } else if (msg.subtype === 'compact_boundary') {
     // 压缩完成：CLI 会用这条事件给出压缩后的真实 token 数，
     // 不处理的话右上角的上下文占用会一直停留在压缩前的旧数值，直到下一轮真实对话才刷新

@@ -49,6 +49,7 @@ export function ActivityIndicator({ activityStatus, sessionMeta }: {
   const label = tool ? t(tool.verbKey)
     : phase === 'thinking' ? t('activity.thinking')
     : phase === 'writing' ? t('activity.writing')
+    : phase === 'compacting' ? t('activity.compacting')
     : waiting ? t('activity.awaiting')
     : t('activity.working');
 
