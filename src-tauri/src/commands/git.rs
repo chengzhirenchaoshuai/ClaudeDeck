@@ -388,7 +388,7 @@ async fn probe_local_git(cwd: &str) -> GitProbe {
 pub(crate) async fn get_git_info(cwd: String) -> Result<GitInfo, String> {
     let probe = if let Some((host_id, remote_path)) = commands::remote::parse_remote_uri(&cwd) {
         let raw = commands::remote::probe_remote_git(&host_id, &remote_path).await?;
-        serde_json::from_value(raw).map_err(|e| format!("解析远端 Git 信息失败: {}", e))?
+        serde_json::from_value(raw).map_err(|e| err_detail(err_code!("parse_failed", "git"), e))?
     } else {
         if !std::path::Path::new(&cwd).is_dir() {
             return Err(format!("Working directory does not exist: {}", cwd));

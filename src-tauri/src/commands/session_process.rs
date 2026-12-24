@@ -723,8 +723,8 @@ fn control_success(resp: Value, what: &str) -> Result<Value, String> {
     if resp["subtype"] == "success" {
         return Ok(resp["response"].clone());
     }
-    let reason = resp["error"].as_str().unwrap_or("未知错误");
-    Err(format!("{}失败：{}", what, reason))
+    let reason = resp["error"].as_str().unwrap_or("?");
+    Err(err_detail(err_code!("control_failed", what), reason))
 }
 
 /// 后台任务输出的末尾（与 SDKControlGetTaskOutputResponse 对应）
@@ -751,7 +751,7 @@ pub(crate) async fn get_task_output(
     let resp = stdin_mgr
         .request(&session_id, &req.request_id, &json_str, std::time::Duration::from_secs(5))
         .await?;
-    let body = control_success(resp, "读取任务输出")?;
+    let body = control_success(resp, "read_task_output")?;
     Ok(TaskOutput {
         output: body["output"].as_str().unwrap_or_default().to_string(),
         total_bytes: body["total_bytes"].as_u64().unwrap_or(0),
@@ -772,7 +772,7 @@ pub(crate) async fn stop_background_task(
     let resp = stdin_mgr
         .request(&session_id, &req.request_id, &json_str, std::time::Duration::from_secs(10))
         .await?;
-    control_success(resp, "停止任务").map(|_| ())
+    control_success(resp, "stop_task").map(|_| ())
 }
 
 #[tauri::command]
@@ -954,15 +954,15 @@ mod tests {
             "request_id": "r1",
             "response": { "output": "hello", "total_bytes": 5, "truncated": false },
         });
-        assert_eq!(control_success(resp, "读取").unwrap()["output"], "hello");
+        assert_eq!(control_success(resp, "read_task_output").unwrap()["output"], "hello");
     }
 
     #[test]
     fn control_success_surfaces_cli_error() {
         // CLI 拒绝（如 task_id 不是本会话的 shell 任务）时把原因原样带给前端
         let resp = serde_json::json!({ "subtype": "error", "request_id": "r1", "error": "No such task" });
-        assert_eq!(control_success(resp, "读取任务输出").unwrap_err(), "读取任务输出失败：No such task");
+        assert_eq!(control_success(resp, "read_task_output").unwrap_err(), "ERR:control_failed:read_task_output: No such task");
         let resp = serde_json::json!({ "subtype": "error", "request_id": "r1" });
-        assert_eq!(control_success(resp, "停止任务").unwrap_err(), "停止任务失败：未知错误");
+        assert_eq!(control_success(resp, "stop_task").unwrap_err(), "ERR:control_failed:stop_task: ?");
     }
 }

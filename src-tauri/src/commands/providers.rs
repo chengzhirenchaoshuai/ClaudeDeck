@@ -149,7 +149,7 @@ pub(crate) fn provider_key_path() -> Result<std::path::PathBuf, String> {
 pub(crate) fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], String> {
     let path = provider_key_path()?;
     if path.exists() {
-        let raw = std::fs::read(&path).map_err(|e| format!("读取密钥失败: {}", e))?;
+        let raw = std::fs::read(&path).map_err(|e| err_detail(err_code!("key_read_failed"), e))?;
         let key = open_master_key(&raw)?;
         if !raw.starts_with(DPAPI_MAGIC) {
             std::fs::write(&path, seal_master_key(&key)?)
@@ -160,10 +160,10 @@ pub(crate) fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], String
     let mut key = [0u8; MASTER_KEY_LEN];
     rand::thread_rng().fill_bytes(&mut key);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录: {}", e))?;
+        std::fs::create_dir_all(parent).map_err(|e| err_detail(err_code!("create_dir_failed"), e))?;
     }
     std::fs::write(&path, seal_master_key(&key)?)
-        .map_err(|e| format!("写入密钥失败: {}", e))?;
+        .map_err(|e| err_detail(err_code!("key_write_failed"), e))?;
     harden_path_permissions(&path);
     Ok(key)
 }
@@ -177,7 +177,7 @@ pub(crate) fn encrypt_providers(plain: &str) -> Result<String, String> {
     rand::thread_rng().fill_bytes(&mut nonce);
     let ciphertext = cipher
         .encrypt(Nonce::from_slice(&nonce), plain.as_bytes())
-        .map_err(|e| format!("加密失败: {}", e))?;
+        .map_err(|e| err_detail(err_code!("encrypt_failed"), e))?;
     let mut blob = Vec::with_capacity(12 + ciphertext.len());
     blob.extend_from_slice(&nonce);
     blob.extend_from_slice(&ciphertext);
@@ -198,16 +198,16 @@ pub(crate) fn decrypt_providers(stored: &str) -> Result<String, String> {
     let key = load_or_create_master_key()?;
     let blob = base64::engine::general_purpose::STANDARD
         .decode(b64)
-        .map_err(|e| format!("密文解码失败: {}", e))?;
+        .map_err(|e| err_detail(err_code!("cipher_decode_failed"), e))?;
     if blob.len() < 12 {
-        return Err("密文长度不足".to_string());
+        return Err(err_code!("cipher_too_short"));
     }
     let (nonce, ct) = blob.split_at(12);
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
     let plain = cipher
         .decrypt(Nonce::from_slice(nonce), ct)
-        .map_err(|_| "解密失败：密钥不匹配或数据被篡改".to_string())?;
-    String::from_utf8(plain).map_err(|e| format!("无效的 UTF-8: {}", e))
+        .map_err(|_| err_code!("decrypt_failed"))?;
+    String::from_utf8(plain).map_err(|e| err_detail(err_code!("invalid_utf8"), e))
 }
 
 #[tauri::command]
@@ -538,16 +538,16 @@ pub(crate) async fn get_provider_balance(provider_id: String) -> Result<Value, S
         .providers
         .iter()
         .find(|p| p.id == provider_id)
-        .ok_or_else(|| "未找到该供应商".to_string())?;
+        .ok_or_else(|| err_code!("provider_not_found"))?;
     let key = provider
         .api_key
         .as_deref()
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| "该供应商未配置 API Key".to_string())?;
-    let url = reqwest::Url::parse(&provider.base_url).map_err(|_| "供应商地址无效".to_string())?;
+        .ok_or_else(|| err_code!("provider_no_key"))?;
+    let url = reqwest::Url::parse(&provider.base_url).map_err(|_| err_code!("provider_url_invalid"))?;
     let host = url.host_str().unwrap_or("").to_string();
     if host != "api.deepseek.com" && !host.ends_with(".deepseek.com") {
-        return Err("该供应商暂不支持余额查询".to_string());
+        return Err(err_code!("balance_unsupported"));
     }
     let endpoint = format!("https://{}/user/balance", host);
     let client = build_smart_http_client(
@@ -560,11 +560,11 @@ pub(crate) async fn get_provider_balance(provider_id: String) -> Result<Value, S
         .bearer_auth(key)
         .send()
         .await
-        .map_err(|e| format!("请求失败: {}", e))?;
+        .map_err(|e| err_detail(err_code!("request_failed"), e))?;
     let status = resp.status();
-    let body: Value = resp.json().await.map_err(|e| format!("解析响应失败: {}", e))?;
+    let body: Value = resp.json().await.map_err(|e| err_detail(err_code!("response_parse_failed"), e))?;
     if !status.is_success() {
-        let msg = body["error"]["message"].as_str().unwrap_or("请求被拒绝");
+        let msg = body["error"]["message"].as_str().map(str::to_string).unwrap_or_else(|| err_code!("request_rejected"));
         return Err(format!("HTTP {}: {}", status.as_u16(), msg));
     }
     let balances: Vec<Value> = body["balance_infos"]

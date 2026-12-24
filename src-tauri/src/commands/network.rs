@@ -63,11 +63,8 @@ pub(crate) fn proxy_reachable_sync(proxy_url: &str) -> bool {
 /// 严格模式下拒绝联网时给用户看的说明
 fn strict_block_message(url: Option<&str>) -> String {
     match url {
-        Some(u) => format!(
-            "代理 {} 连不上，已阻止直连（设置 → 常规 → 代理不可用时禁止直连）。请先启动 Clash 等代理软件。",
-            u
-        ),
-        None => "没有找到可用的代理，已阻止直连（设置 → 常规 → 代理不可用时禁止直连）。请先启动 Clash 等代理软件，或在设置里填写代理地址。".to_string(),
+        Some(u) => crate::errors::err_detail(err_code!("strict_proxy_unreachable"), u),
+        None => err_code!("strict_no_proxy"),
     }
 }
 

@@ -70,9 +70,9 @@ pub(crate) async fn preview_forward(app: AppHandle) -> Result<(), String> {
 /// WebView 数据目录——前端 JS 接口无法指定，会在默认位置另建一份数据。
 #[tauri::command]
 pub(crate) async fn open_browser_window(app: AppHandle, url: String) -> Result<(), String> {
-    let parsed: tauri::Url = url.parse().map_err(|e| format!("无效的网址: {}", e))?;
+    let parsed: tauri::Url = url.parse().map_err(|e| err_detail(err_code!("invalid_url"), e))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("只支持 http/https 网址".to_string());
+        return Err(err_code!("url_scheme_unsupported"));
     }
     let label = format!("browser-{}", uuid::Uuid::new_v4().simple());
     let data_dir = app_paths::webview_dir()?;
@@ -83,5 +83,5 @@ pub(crate) async fn open_browser_window(app: AppHandle, url: String) -> Result<(
         .data_directory(data_dir)
         .build()
         .map(|w| crate::app_icon::apply(&w))
-        .map_err(|e| format!("打开浏览窗口失败: {}", e))
+        .map_err(|e| err_detail(err_code!("browser_open_failed"), e))
 }

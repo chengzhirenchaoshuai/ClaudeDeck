@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import zh from '../i18n/zh/common';
 import en from '../i18n/en/common';
-import remoteRs from '../../../src-tauri/src/commands/remote.rs?raw';
-import sessionsRs from '../../../src-tauri/src/commands/sessions.rs?raw';
-import filesRs from '../../../src-tauri/src/commands/files.rs?raw';
-
-// 后端新加错误码时容易忘了加词条：扫描 Rust 源码里用到的错误码和参数名，逐个核对中英文词条
-const RUST_SOURCES = [remoteRs, sessionsRs, filesRs];
+// 后端新加错误码时容易忘了加词条：扫描全部 Rust 源码里用到的错误码和参数名，逐个核对中英文词条
+const RUST_SOURCES = Object.values(
+  import.meta.glob<string>('../../../src-tauri/src/**/*.rs', { query: '?raw', import: 'default', eager: true }),
+);
 
 function usedCodes(): { codes: Set<string>; resources: Set<string> } {
   const codes = new Set<string>();
@@ -24,17 +22,18 @@ function usedCodes(): { codes: Set<string>; resources: Set<string> } {
       for (const reason of ['fixed', 'configured', 'none']) codes.add(`proxy_blocked_${reason}`);
     }
   }
-  // merge_remote_string_map 的 what 参数（names / notes）也会作为参数名出现
-  resources.add('names');
-  resources.add('notes');
+  // 经变量传进 err_code! 的参数名：merge_remote_string_map 的 what（names / notes）、
+  // control_success 的 what（read_task_output / stop_task）
+  for (const r of ['names', 'notes', 'read_task_output', 'stop_task']) resources.add(r);
   return { codes, resources };
 }
 
 describe('后端错误码词条', () => {
   const { codes, resources } = usedCodes();
 
-  it('扫描到了错误码', () => {
-    expect(codes.size).toBeGreaterThan(30);
+  it('扫描到了全部后端源码和错误码', () => {
+    expect(RUST_SOURCES.length).toBeGreaterThan(20);
+    expect(codes.size).toBeGreaterThan(100);
   });
 
   it.each([...codes])('backendErr.%s 中英文都有', (code) => {

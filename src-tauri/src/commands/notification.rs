@@ -32,7 +32,7 @@ fn set_reg_string(subkey: &str, name: &str, value: &str) -> Result<(), String> {
     if rc == 0 {
         Ok(())
     } else {
-        Err(format!("写入注册表失败（{}）：{}", rc, subkey))
+        Err(err_detail(err_code!("registry_write_failed", rc), subkey))
     }
 }
 

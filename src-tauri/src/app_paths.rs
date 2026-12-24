@@ -19,12 +19,12 @@ const ROOT_DIR_NAME: &str = "ClaudeDeck";
 pub fn root_dir() -> Result<PathBuf, String> {
     dirs::data_dir()
         .map(|d| d.join(ROOT_DIR_NAME))
-        .ok_or_else(|| "无法确定应用数据目录".to_string())
+        .ok_or_else(|| err_code!("data_dir_unknown"))
 }
 
 fn ensure_sub_dir(name: &str) -> Result<PathBuf, String> {
     let dir = root_dir()?.join(name);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录 {} 失败: {}", dir.display(), e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| crate::errors::err_detail(err_code!("create_dir_failed"), format!("{}: {}", dir.display(), e)))?;
     Ok(dir)
 }
 

@@ -736,13 +736,13 @@ async fn run_cli_self_update(binary: &str) -> Result<String, String> {
     cmd.creation_flags(0x08000000);
     let output = tokio::time::timeout(std::time::Duration::from_secs(600), cmd.output())
         .await
-        .map_err(|_| format!("{} update 超时", binary))?
-        .map_err(|e| format!("无法运行 {} update: {}", binary, e))?;
+        .map_err(|_| err_detail(err_code!("cli_update_timeout"), binary))?
+        .map_err(|e| err_detail(err_code!("cli_update_spawn"), format!("{}: {}", binary, e)))?;
     if !output.status.success() {
         let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
         let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
         let detail = if stderr.trim().is_empty() { stdout } else { stderr };
-        return Err(format!("{} update 失败: {}", binary, detail.trim()));
+        return Err(err_detail(err_code!("cli_update_failed"), format!("{}: {}", binary, detail.trim())));
     }
     let check = check_claude_cli().await?;
     Ok(check.version.unwrap_or_else(|| "unknown".to_string()))

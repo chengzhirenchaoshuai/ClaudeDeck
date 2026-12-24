@@ -62,7 +62,7 @@ fn pulls() -> &'static StdMutex<HashMap<u64, Arc<Pull>>> {
 static NEXT_PULL_ID: AtomicU64 = AtomicU64::new(1);
 
 fn get_pull(id: u64) -> Result<Arc<Pull>, String> {
-    pulls().lock().unwrap().get(&id).cloned().ok_or_else(|| "拉取任务不存在".to_string())
+    pulls().lock().unwrap().get(&id).cloned().ok_or_else(|| err_code!("pull_not_found"))
 }
 
 /// 结束并移除拉取任务：还在下载就取消
@@ -100,7 +100,7 @@ fn deliver(pull: &Pull) {
         *pull.saved.lock().unwrap() = Some(
             std::fs::rename(&pull.local, dest)
                 .map(|_| dest.clone())
-                .map_err(|e| format!("保存失败: {}", e)),
+                .map_err(|e| err_detail(err_code!("save_failed"), e)),
         );
         return;
     }
@@ -114,7 +114,7 @@ fn deliver(pull: &Pull) {
     *saved = Some(
         std::fs::copy(&pull.local, &dest)
             .map(|_| dest)
-            .map_err(|e| format!("复制到目标文件夹失败: {}", e)),
+            .map_err(|e| err_detail(err_code!("copy_to_target_failed"), e)),
     );
 }
 
@@ -143,7 +143,7 @@ fn start_pull(uri: &str) -> Result<(u64, Arc<Pull>), String> {
         .rsplit(['/', '\\'])
         .next()
         .filter(|n| !n.is_empty() && *n != "." && *n != ".." && !n.contains(':'))
-        .ok_or("无效的文件路径")?;
+        .ok_or_else(|| err_code!("invalid_file_path"))?;
     let root = crate::app_paths::cache_path("drag")?;
     cleanup_drag_cache(&root);
     let stamp = std::time::SystemTime::now()
@@ -151,7 +151,7 @@ fn start_pull(uri: &str) -> Result<(u64, Arc<Pull>), String> {
         .map(|d| d.as_nanos())
         .unwrap_or_default();
     let dir = root.join(stamp.to_string());
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建缓存目录失败: {}", e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| err_detail(err_code!("cache_dir_failed"), e))?;
     let id = NEXT_PULL_ID.fetch_add(1, Ordering::Relaxed);
     let pull = spawn_pull(id, uri, dir.join(name), None)?;
     Ok((id, pull))
@@ -191,21 +191,21 @@ fn spawn_pull(id: u64, uri: &str, local: PathBuf, dest: Option<PathBuf>) -> Resu
             .kill_on_drop(true) // 取消时随 future 一起被丢弃，scp 进程随之结束
             .spawn()
         {
-            Err(e) => Err(format!("无法启动 scp（请确认系统已安装 OpenSSH 客户端）: {}", e)),
+            Err(e) => Err(err_detail(err_code!("scp_spawn"), e)),
             Ok(child) => tokio::select! {
                 out = child.wait_with_output() => match out {
                     Ok(o) if o.status.success() => Ok(()),
                     Ok(o) => {
                         let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
                         Err(if err.is_empty() {
-                            format!("下载远端文件失败（scp 退出码 {}）", o.status.code().unwrap_or(-1))
+                            err_code!("download_failed", o.status.code().unwrap_or(-1))
                         } else {
-                            format!("下载远端文件失败: {}", err)
+                            err_detail(err_code!("download_error"), err)
                         })
                     }
-                    Err(e) => Err(format!("下载远端文件失败: {}", e)),
+                    Err(e) => Err(err_detail(err_code!("download_error"), e)),
                 },
-                _ = cancel_rx => Err("已取消".to_string()),
+                _ = cancel_rx => Err(err_code!("cancelled")),
             },
         };
         *task_pull.result.lock().unwrap() = Some(result);
@@ -327,9 +327,9 @@ async fn system_drag(window: &tauri::Window, file: PathBuf) -> Result<bool, Stri
                 eprintln!("[drag] start_drag failed: {e}");
             }
         })
-        .map_err(|e| format!("无法开始拖拽: {}", e))?;
+        .map_err(|e| err_detail(err_code!("drag_start_failed"), e))?;
     // start_drag 失败时回调不会被调用，发送端随闭包释放，这里收到 RecvError
-    rx.await.map_err(|_| "无法开始拖拽".to_string())
+    rx.await.map_err(|_| err_code!("drag_start_failed"))
 }
 
 /// 拖出窗口的结果
@@ -355,7 +355,7 @@ pub(crate) async fn start_file_drag(window: tauri::Window, path: String) -> Resu
         reject_unsafe_path(&path)?;
         let file = PathBuf::from(path.replace('/', "\\"));
         if !file.exists() {
-            return Err(format!("文件不存在：{}", file.display()));
+            return Err(err_detail(err_code!("file_not_found"), file.display()));
         }
         let dropped = system_drag(&window, file).await?;
         return Ok(if dropped { DragOutcome::Dropped } else { DragOutcome::Cancelled });
@@ -400,7 +400,7 @@ pub(crate) async fn start_file_drag(window: tauri::Window, path: String) -> Resu
 #[tauri::command]
 pub(crate) async fn start_download(src: String, dest: String) -> Result<u64, String> {
     if !src.starts_with(commands::remote::REMOTE_SCHEME) {
-        return Err("不是远程文件".to_string());
+        return Err(err_code!("not_remote_file"));
     }
     reject_unsafe_path(&dest)?;
     let dest = PathBuf::from(dest);
@@ -450,7 +450,7 @@ pub(crate) async fn pull_status(id: u64) -> Result<PullStatus, String> {
 pub(crate) async fn save_pull(id: u64, dest: String) -> Result<(), String> {
     reject_unsafe_path(&dest)?;
     let pull = get_pull(id)?;
-    std::fs::copy(&pull.local, &dest).map_err(|e| format!("保存失败: {}", e))?;
+    std::fs::copy(&pull.local, &dest).map_err(|e| err_detail(err_code!("save_failed"), e))?;
     close_pull_inner(id);
     Ok(())
 }

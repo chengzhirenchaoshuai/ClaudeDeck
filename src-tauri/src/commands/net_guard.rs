@@ -90,10 +90,10 @@ async fn run_powershell(script: &str) -> Result<String, String> {
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .output()
         .await
-        .map_err(|e| format!("无法运行 PowerShell：{}", e))?;
+        .map_err(|e| err_detail(err_code!("powershell_spawn"), e))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if err.is_empty() { format!("PowerShell 退出码 {:?}", output.status.code()) } else { err });
+        return Err(if err.is_empty() { err_code!("powershell_exit", output.status.code().unwrap_or(-1)) } else { err });
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
@@ -123,7 +123,7 @@ if ($is -and $is.ProxyEnable -eq 1 -and $is.ProxyServer) { $sp = [string]$is.Pro
 [pscustomobject]@{ enabled = $en; blocked = $blocked; systemProxy = $sp } | ConvertTo-Json -Compress
 "#;
     let out = run_powershell(script).await?;
-    serde_json::from_str(out.trim()).map_err(|e| format!("解析防火墙状态失败：{}", e))
+    serde_json::from_str(out.trim()).map_err(|e| err_detail(err_code!("fw_parse_failed"), e))
 }
 
 /// 经代理访问 Anthropic API：只在代理可用时检测，客户端固定走这个代理，不会直连
@@ -206,11 +206,11 @@ pub(crate) async fn repair_firewall_rules() -> Result<usize, String> {
         .map(|(p, ..)| p)
         .collect();
     if programs.is_empty() {
-        return Err("没有找到需要保护的程序".to_string());
+        return Err(err_code!("fw_no_programs"));
     }
 
     let tmp = std::env::temp_dir().join(format!("claudedeck-fw-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("无法创建临时目录：{}", e))?;
+    std::fs::create_dir_all(&tmp).map_err(|e| err_detail(err_code!("temp_dir_failed"), e))?;
     let script_path = tmp.join("repair.ps1");
     let result_path = tmp.join("result.txt");
     let _ = std::fs::remove_file(&result_path);
@@ -248,7 +248,7 @@ try {{
     // Windows PowerShell 5.1 读带中文的脚本需要 UTF-8 BOM
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(script.as_bytes());
-    std::fs::write(&script_path, bytes).map_err(|e| format!("无法写入脚本：{}", e))?;
+    std::fs::write(&script_path, bytes).map_err(|e| err_detail(err_code!("script_write_failed"), e))?;
 
     // 经 Start-Process -Verb RunAs 提权；用户在 UAC 里点“否”时 Start-Process 报错
     let launcher = format!(
@@ -260,16 +260,16 @@ try {{
     let _ = std::fs::remove_dir_all(&tmp);
 
     if launched.is_err() && result.is_empty() {
-        return Err("没有获得管理员授权，防火墙规则未修改".to_string());
+        return Err(err_code!("fw_no_admin"));
     }
     let result = result.trim_start_matches('\u{feff}').trim().to_string();
     if let Some(n) = result.strip_prefix("ok ") {
-        return n.trim().parse::<usize>().map_err(|_| format!("脚本返回异常：{}", result));
+        return n.trim().parse::<usize>().map_err(|_| err_detail(err_code!("fw_bad_result"), &result));
     }
     Err(result
         .strip_prefix("error ")
-        .map(|e| format!("写入防火墙规则失败：{}", e))
-        .unwrap_or_else(|| "写入防火墙规则失败：脚本没有返回结果".to_string()))
+        .map(|e| err_detail(err_code!("fw_write_failed"), e))
+        .unwrap_or_else(|| err_code!("fw_no_result")))
 }
 
 #[cfg(test)]

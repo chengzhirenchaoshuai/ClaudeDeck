@@ -15,6 +15,11 @@ export function setErrorLocalizer(fn: (message: string) => string): void {
   errorLocalizer = fn;
 }
 
+/** 防火墙检测失败的原因放在返回值的 firewallError 字段里（不是 invoke 的错误），要单独翻译错误码 */
+function localizeNetStatus(s: NetGuardStatus): NetGuardStatus {
+  return s.firewallError && errorLocalizer ? { ...s, firewallError: errorLocalizer(s.firewallError) } : s;
+}
+
 /** 所有命令都经这里调用：后端返回的字符串错误里带错误码（`ERR:<代码>:<参数>`）时，换成当前语言的文案 */
 function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
   return tauriInvoke<T>(cmd, args).catch((e: unknown) => {
@@ -587,7 +592,9 @@ export const bridge = {
 
   /** 后台拉取（下载到本机，或拖出远程文件时松开太快）的进度 */
   pullStatus: (id: number) =>
-    invoke<PullStatus>('pull_status', { id }),
+    // 失败原因放在返回值的 error 字段里（不是 invoke 的错误），要单独翻译错误码
+    invoke<PullStatus>('pull_status', { id }).then((s) =>
+      s.error && errorLocalizer ? { ...s, error: errorLocalizer(s.error) } : s),
 
   /** 目标位置识别不出时：下载完成后保存到用户选择的位置 */
   savePull: (id: number, dest: string) =>
@@ -829,10 +836,11 @@ export const bridge = {
     invoke<{ current: string | null; latest: string | null; update_available: boolean }>('check_cli_update'),
 
   /** 网络与安全状态：代理、系统代理、防火墙覆盖情况、经代理访问 Anthropic 的结果 */
-  getNetGuardStatus: () => invoke<NetGuardStatus>('get_net_guard_status'),
+  getNetGuardStatus: () => invoke<NetGuardStatus>('get_net_guard_status').then(localizeNetStatus),
 
   /** 远程主机的网络与安全状态（经 ssh 在远端只读检测） */
-  getRemoteNetStatus: (hostId: string) => invoke<NetGuardStatus>('get_remote_net_status', { hostId }),
+  getRemoteNetStatus: (hostId: string) =>
+    invoke<NetGuardStatus>('get_remote_net_status', { hostId }).then(localizeNetStatus),
 
   /** 重建「ClaudeDeck 防泄漏」防火墙规则（会弹出 UAC），返回写入的规则数 */
   repairFirewallRules: () => invoke<number>('repair_firewall_rules'),

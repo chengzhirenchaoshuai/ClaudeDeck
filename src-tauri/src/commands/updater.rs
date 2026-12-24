@@ -123,7 +123,7 @@ struct PortablePaths {
 
 impl PortablePaths {
     fn for_exe(current: PathBuf) -> Result<Self, String> {
-        let dir = current.parent().ok_or("无法获取程序所在目录")?.to_path_buf();
+        let dir = current.parent().ok_or_else(|| err_code!("exe_dir_unknown"))?.to_path_buf();
         Ok(Self {
             target: dir.join(PORTABLE_EXE_NAME),
             new: dir.join(format!("{PORTABLE_EXE_NAME}.new")),
@@ -136,13 +136,13 @@ impl PortablePaths {
     /// 当前不是 ClaudeDeck.exe 时，同目录已有的 ClaudeDeck.exe 是旧副本，直接被覆盖。失败时恢复原状
     fn swap_in_new(&self) -> Result<(), String> {
         if !self.new.exists() {
-            return Err("没有已下载的新版本".into());
+            return Err(err_code!("no_downloaded_update"));
         }
         let _ = std::fs::remove_file(&self.old);
-        std::fs::rename(&self.current, &self.old).map_err(|e| format!("无法替换程序文件：{e}"))?;
+        std::fs::rename(&self.current, &self.old).map_err(|e| err_detail(err_code!("replace_exe_failed"), e))?;
         if let Err(e) = std::fs::rename(&self.new, &self.target) {
             let _ = std::fs::rename(&self.old, &self.current);
-            return Err(format!("无法替换程序文件：{e}"));
+            return Err(err_detail(err_code!("replace_exe_failed"), e));
         }
         Ok(())
     }
@@ -177,7 +177,7 @@ fn remove_with_retry(files: &[PathBuf], attempts: u32, interval: std::time::Dura
 }
 
 fn portable_paths() -> Result<PortablePaths, String> {
-    let current = std::env::current_exe().map_err(|e| format!("无法获取程序路径：{e}"))?;
+    let current = std::env::current_exe().map_err(|e| err_detail(err_code!("exe_path_unknown"), e))?;
     PortablePaths::for_exe(current)
 }
 
@@ -185,7 +185,7 @@ fn ensure_portable() -> Result<(), String> {
     if update_mode() == UpdateMode::Portable {
         Ok(())
     } else {
-        Err("当前不是免安装版，不能替换程序文件".into())
+        Err(err_code!("not_portable"))
     }
 }
 
@@ -198,7 +198,7 @@ fn verify_signature(app: &AppHandle, data: &[u8], signature: &str) -> Result<(),
         .get("updater")
         .and_then(|u| u.get("pubkey"))
         .and_then(|v| v.as_str())
-        .ok_or("缺少更新公钥")?;
+        .ok_or_else(|| err_code!("update_pubkey_missing"))?;
     verify_with_pubkey(pubkey, data, signature)
 }
 
@@ -210,13 +210,13 @@ fn verify_with_pubkey(pubkey: &str, data: &[u8], signature: &str) -> Result<(), 
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
     };
-    let pubkey = decode(pubkey).ok_or("更新公钥格式错误")?;
-    let pubkey = minisign_verify::PublicKey::decode(&pubkey).map_err(|e| format!("更新公钥无效：{e}"))?;
-    let sig = decode(signature).ok_or("签名格式错误")?;
-    let sig = minisign_verify::Signature::decode(&sig).map_err(|e| format!("签名格式错误：{e}"))?;
+    let pubkey = decode(pubkey).ok_or_else(|| err_code!("update_pubkey_bad"))?;
+    let pubkey = minisign_verify::PublicKey::decode(&pubkey).map_err(|e| err_detail(err_code!("update_pubkey_bad"), e))?;
+    let sig = decode(signature).ok_or_else(|| err_code!("signature_bad"))?;
+    let sig = minisign_verify::Signature::decode(&sig).map_err(|e| err_detail(err_code!("signature_bad"), e))?;
     pubkey
         .verify(data, &sig, true)
-        .map_err(|e| format!("签名校验失败：{e}"))
+        .map_err(|e| err_detail(err_code!("signature_verify_failed"), e))
 }
 
 #[derive(Clone, Serialize)]
@@ -235,7 +235,7 @@ pub(crate) async fn download_portable_update(
 ) -> Result<(), String> {
     ensure_portable()?;
     if !url.starts_with(PORTABLE_URL_PREFIX) {
-        return Err("下载地址不在本项目的发布页下".into());
+        return Err(err_code!("download_url_untrusted"));
     }
     let paths = portable_paths()?;
 
@@ -249,18 +249,18 @@ pub(crate) async fn download_portable_update(
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("下载失败：{e}"))?;
+        .map_err(|e| err_detail(err_code!("update_download_failed"), e))?;
     let total = resp.content_length().unwrap_or(0);
     let mut data = Vec::with_capacity(total as usize);
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("下载中断：{e}"))?;
+        let chunk = chunk.map_err(|e| err_detail(err_code!("download_interrupted"), e))?;
         data.extend_from_slice(&chunk);
         let _ = on_progress.send(DownloadProgress { downloaded: data.len() as u64, total });
     }
 
     verify_signature(&app, &data, &signature)?;
-    std::fs::write(&paths.new, &data).map_err(|e| format!("无法写入程序所在目录：{e}"))
+    std::fs::write(&paths.new, &data).map_err(|e| err_detail(err_code!("exe_dir_write_failed"), e))
 }
 
 /// 用已下载的新版本替换当前程序，启动新版本后退出。调用前前端应已结束所有会话
@@ -276,7 +276,7 @@ pub(crate) async fn apply_portable_update(app: AppHandle) -> Result<(), String> 
     if let Err(e) = spawned {
         // 新版本起不来就换回旧版本
         p.undo_swap();
-        return Err(format!("无法启动新版本：{e}"));
+        return Err(err_detail(err_code!("new_version_start_failed"), e));
     }
     app.exit(0);
     Ok(())

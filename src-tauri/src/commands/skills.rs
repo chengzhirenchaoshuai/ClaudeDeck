@@ -639,8 +639,8 @@ pub(crate) fn load_translation_cache_file<T: serde::de::DeserializeOwned>(name: 
     if !path.exists() {
         return Err("no cache".into());
     }
-    let raw = std::fs::read_to_string(&path).map_err(|e| format!("读翻译缓存失败: {}", e))?;
-    serde_json::from_str(&raw).map_err(|e| format!("解析翻译缓存失败: {}", e))
+    let raw = std::fs::read_to_string(&path).map_err(|e| err_detail(err_code!("local_read_failed", "translate_cache"), e))?;
+    serde_json::from_str(&raw).map_err(|e| err_detail(err_code!("local_parse_failed", "translate_cache"), e))
 }
 
 pub(crate) fn persist_translation_cache_file<T: serde::Serialize>(name: &str, cache: &T) {
@@ -1081,7 +1081,7 @@ pub(crate) async fn delete_skill(path: String) -> Result<(), String> {
 /// 远程技能是只读的：修改要到远端编辑，这里明确拒绝，免得 ssh:// 路径落到本机文件系统上报晦涩的错
 fn reject_remote_skill_path(path: &str) -> Result<(), String> {
     if path.starts_with(commands::remote::REMOTE_SCHEME) {
-        return Err("远程技能暂不支持在此修改，请在远端编辑".to_string());
+        return Err(err_code!("remote_skill_readonly"));
     }
     Ok(())
 }
