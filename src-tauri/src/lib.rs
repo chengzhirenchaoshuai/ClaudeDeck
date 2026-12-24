@@ -1,8 +1,12 @@
 mod app_icon;
 mod app_paths;
+// 要在 commands 之前声明，err_code! 宏才对其中的模块可见
+#[macro_use]
+mod errors;
 mod commands;
 mod protocol;
 
+pub(crate) use errors::err_detail;
 use commands::providers::*;
 use commands::cli_setup::*;
 use commands::toolchain::*;

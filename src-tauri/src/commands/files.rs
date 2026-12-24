@@ -18,7 +18,7 @@ pub(crate) struct WatcherManager {
 /// 远程文件在远端，不能交给本机程序：cmd start 会把 ssh:// 当协议链接打开
 fn reject_remote_path(path: &str) -> Result<(), String> {
     if path.starts_with(commands::remote::REMOTE_SCHEME) {
-        return Err("远程文件不能用本机程序打开".to_string());
+        return Err(err_code!("remote_open_local"));
     }
     Ok(())
 }
@@ -62,7 +62,7 @@ pub(crate) async fn open_directory(path: String) -> Result<(), String> {
     } else if target.exists() {
         cmd.args(["/select,", &path]);
     } else {
-        return Err(format!("目录不存在：{}", path));
+        return Err(err_detail(err_code!("dir_not_found"), &path));
     }
     cmd.creation_flags(0x08000000);
     cmd.spawn()
@@ -242,14 +242,14 @@ pub(crate) fn read_dir_recursive(
 /// active project root to be plumbed into Rust — tracked as a follow-up.)
 pub(crate) fn reject_unsafe_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
-        return Err("路径为空".to_string());
+        return Err(err_code!("path_empty"));
     }
     if path.contains('\0') {
-        return Err("路径包含非法字符 (NUL)".to_string());
+        return Err(err_code!("path_nul"));
     }
     for part in std::path::Path::new(path).components() {
         if let std::path::Component::ParentDir = part {
-            return Err("路径包含越权访问 (..)".to_string());
+            return Err(err_code!("path_parent"));
         }
     }
     Ok(())
@@ -394,7 +394,7 @@ pub(crate) async fn save_file_as(src: String, dest: String) -> Result<(), String
     reject_unsafe_path(&src)?;
     std::fs::copy(&src, &dest)
         .map(|_| ())
-        .map_err(|e| format!("保存失败: {}", e))
+        .map_err(|e| err_detail(err_code!("save_failed"), e))
 }
 
 #[tauri::command]
@@ -662,14 +662,14 @@ fn unique_temp_name(name: &str) -> String {
 #[tauri::command]
 pub(crate) async fn upload_temp_file_to_remote(src_path: String, cwd: String) -> Result<String, String> {
     if !cwd.starts_with(commands::remote::REMOTE_SCHEME) {
-        return Err("当前工作目录不是远程项目".to_string());
+        return Err(err_code!("cwd_not_remote"));
     }
-    let meta = std::fs::metadata(&src_path).map_err(|e| format!("读取文件失败: {}", e))?;
+    let meta = std::fs::metadata(&src_path).map_err(|e| err_detail(err_code!("local_read_failed", "file"), e))?;
     if !meta.is_file() {
-        return Err("只能上传文件，不能上传目录".to_string());
+        return Err(err_code!("upload_not_file"));
     }
     if meta.len() > 50_000_000 {
-        return Err(format!("文件太大（{} 字节）", meta.len()));
+        return Err(err_code!("file_too_large", meta.len()));
     }
     let src = std::path::Path::new(&src_path);
     let name = src

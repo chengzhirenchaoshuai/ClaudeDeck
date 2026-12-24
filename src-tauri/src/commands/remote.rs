@@ -26,28 +26,11 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
+use crate::errors::err_detail;
+
 pub const REMOTE_SCHEME: &str = "ssh://";
 
-/// 报错不写死中文，返回错误码 `ERR:<代码>:<参数>`，由前端按界面语言翻译（`src/lib/backend-error.ts`，
-/// 词条 `backendErr.<代码>`，参数依次替换 `{0}` `{1}`）。
-const ERR_CODE_PREFIX: &str = "ERR:";
-
-/// 生成错误码：`err_code!("read_failed", "usage", code)` → `ERR:read_failed:usage:1`。
-/// 参数只能是数字或由字母、数字、`_` `.` `-` 组成的名字（前端有 `backendErr.res.<名字>` 词条的会再翻译，
-/// 如 usage → 用量）。stderr、解析错误这类任意文字作为详情拼在后面：`format!("{}: {}", err_code!(..), e)`，原样显示。
-macro_rules! err_code {
-    ($code:literal $(, $arg:expr)* $(,)?) => {{
-        #[allow(unused_mut)]
-        let mut s = format!("{}{}", ERR_CODE_PREFIX, $code);
-        $( s.push(':'); s.push_str(&$arg.to_string()); )*
-        s
-    }};
-}
-
-/// 带详情的错误码：`ERR:<代码>...: <详情>`
-fn err_detail(code: String, detail: impl std::fmt::Display) -> String {
-    format!("{}: {}", code, detail)
-}
+// 报错用 err_code! / err_detail 生成错误码，由前端翻译，见 crate::errors
 
 /// 一个远程主机配置。`id` 同时作为 `ssh://<id>/...` 中的主机名。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1587,8 +1570,8 @@ pub async fn read_remote_file(uri: &str, max_bytes: u64) -> Result<Vec<u8>, Stri
         "try {{ \
            $ErrorActionPreference = 'Stop'; \
            $fi = Get-Item -LiteralPath '{win_path}'; \
-           if ($fi.PSIsContainer) {{ throw '这是一个目录，不是文件' }}; \
-           if ($fi.Length -gt {max}) {{ throw ('文件太大（' + $fi.Length + ' 字节）') }}; \
+           if ($fi.PSIsContainer) {{ throw 'ERR:is_directory' }}; \
+           if ($fi.Length -gt {max}) {{ throw ('ERR:file_too_large:' + $fi.Length) }}; \
            $buf = [System.IO.File]::ReadAllBytes($fi.FullName); \
            $ms = New-Object System.IO.MemoryStream; \
            $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Compress); \
@@ -2016,7 +1999,7 @@ pub async fn delete_remote_session(uri: &str) -> Result<(), String> {
          $root = if ($env:CLAUDE_CONFIG_DIR) {{ $env:CLAUDE_CONFIG_DIR }} else {{ Join-Path $HOME '.claude' }}; \
          $proj = (Resolve-Path -LiteralPath (Join-Path $root 'projects')).Path.TrimEnd('/', '\\') + [IO.Path]::DirectorySeparatorChar; \
          $target = (Resolve-Path -LiteralPath '{native}').Path; \
-         if (-not $target.StartsWith($proj, [System.StringComparison]::{cmp})) {{ throw '拒绝删除 projects 目录之外的文件' }}; \
+         if (-not $target.StartsWith($proj, [System.StringComparison]::{cmp})) {{ throw 'ERR:delete_outside_projects' }}; \
          Remove-Item -LiteralPath $target -Force",
         native = native,
         cmp = cmp,

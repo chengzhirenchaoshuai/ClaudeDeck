@@ -1428,14 +1428,14 @@ pub(crate) async fn load_project_notes() -> Result<Value, String> {
 #[tauri::command]
 pub(crate) async fn merge_project_notes(patch: HashMap<String, String>) -> Result<(), String> {
     let dir = claude_config_dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 CLI 配置目录失败: {}", e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| err_detail(err_code!("config_dir_failed"), e))?;
     let path = dir.join(PROJECT_NOTES_FILE);
     let _guard = PROJECT_NOTES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut map = read_project_notes(&path);
     apply_project_notes_patch(&mut map, patch);
     let content = serde_json::to_string_pretty(&Value::Object(map))
-        .map_err(|e| format!("序列化项目备注失败: {}", e))?;
-    std::fs::write(&path, content).map_err(|e| format!("写入项目备注失败: {}", e))
+        .map_err(|e| err_detail(err_code!("local_serialize_failed", "notes"), e))?;
+    std::fs::write(&path, content).map_err(|e| err_detail(err_code!("local_write_failed", "notes"), e))
 }
 
 fn apply_project_notes_patch(map: &mut serde_json::Map<String, Value>, patch: HashMap<String, String>) {
@@ -1528,8 +1528,8 @@ pub(crate) async fn load_hidden_projects() -> Result<Value, String> {
         return Ok(Value::Null);
     }
     let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("读取隐藏项目失败: {}", e))?;
-    serde_json::from_str(&content).map_err(|e| format!("解析隐藏项目失败: {}", e))
+        .map_err(|e| err_detail(err_code!("local_read_failed", "hidden_projects"), e))?;
+    serde_json::from_str(&content).map_err(|e| err_detail(err_code!("local_parse_failed", "hidden_projects"), e))
 }
 
 /// 保存本机隐藏的项目列表。
@@ -1537,8 +1537,8 @@ pub(crate) async fn load_hidden_projects() -> Result<Value, String> {
 pub(crate) async fn save_hidden_projects(data: Value) -> Result<(), String> {
     let path = app_paths::config_path("hidden_projects.json")?;
     let content = serde_json::to_string_pretty(&data)
-        .map_err(|e| format!("序列化隐藏项目失败: {}", e))?;
-    std::fs::write(&path, content).map_err(|e| format!("写入隐藏项目失败: {}", e))
+        .map_err(|e| err_detail(err_code!("local_serialize_failed", "hidden_projects"), e))?;
+    std::fs::write(&path, content).map_err(|e| err_detail(err_code!("local_write_failed", "hidden_projects"), e))
 }
 
 pub(crate) fn normalize_deepseek_model_name(model: &str) -> String {
