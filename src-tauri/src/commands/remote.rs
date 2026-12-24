@@ -1710,6 +1710,57 @@ async fn remote_paths_exist_batch(host: &RemoteHost, paths: &[String]) -> Result
     Ok(flags.chars().map(|c| c == '1').collect())
 }
 
+/// 生成查看（可选创建）远端目录的命令，输出一行 `R:dir|file|missing|created`。
+/// Linux 用 sh，不依赖 pwsh；Windows 只用 .NET 方法，路径里的通配符不会被展开
+fn remote_dir_command(host: &RemoteHost, path: &str, create: bool) -> String {
+    if host.is_linux() {
+        encode_sh(&format!(
+            "p={}\nif [ -d \"$p\" ]; then echo R:dir; elif [ -e \"$p\" ]; then echo R:file; \
+             elif {}; then mkdir -p -- \"$p\" && echo R:created; else echo R:missing; fi\n",
+            sh_quote(path),
+            if create { "true" } else { "false" }
+        ))
+    } else {
+        powershell_command(
+            host,
+            &format!(
+                "$p = {}; if ([System.IO.Directory]::Exists($p)) {{ 'R:dir' }} \
+                 elseif ([System.IO.File]::Exists($p)) {{ 'R:file' }} \
+                 elseif (${}) {{ [void][System.IO.Directory]::CreateDirectory($p); 'R:created' }} \
+                 else {{ 'R:missing' }}",
+                ps_quote(path),
+                create
+            ),
+        )
+    }
+}
+
+/// 新建远程对话前查看远端目录：返回 dir（已存在）、file（同名文件）、missing（不存在），
+/// create 为 true 且不存在时创建并返回 created。remote_path 是用户输入的远端路径
+#[tauri::command]
+pub async fn remote_dir(host_id: String, remote_path: String, create: bool) -> Result<String, String> {
+    let host = find_host(&host_id)?;
+    let cleaned = remote_path.trim().replace('\\', "/");
+    if cleaned.trim_start_matches('/').is_empty() || cleaned.contains(['\r', '\n', '\0']) {
+        return Err(err_code!("bad_path"));
+    }
+    let path = native_path(&cleaned);
+    let (stdout, stderr, code) =
+        run_remote(&host, &remote_dir_command(&host, &path, create), Duration::from_secs(30)).await?;
+    stdout
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("R:"))
+        .filter(|s| matches!(*s, "dir" | "file" | "missing" | "created"))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            if stderr.trim().is_empty() {
+                err_code!("read_failed", "dir", code)
+            } else {
+                stderr.trim().to_string()
+            }
+        })
+}
+
 /// 远端文件大小（字节）。是目录或不存在时报错
 pub async fn remote_file_size(uri: &str) -> Result<u64, String> {
     let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
@@ -2042,6 +2093,13 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
         Some(other) => return Err(err_detail(err_code!("unknown_network"), other)),
     }
     host.proxy_url = host.proxy_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    host.identity_file = host.identity_file.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
+    // 私钥文件不存在时 ssh 只会警告后改用别的私钥，报错会很费解，保存时就拦下
+    if let Some(f) = &host.identity_file {
+        if !expand_home(f, dirs::home_dir().as_deref()).is_file() {
+            return Err(err_detail(err_code!("identity_not_found"), f));
+        }
+    }
     let mut hosts = load_hosts()?;
     match hosts.iter_mut().find(|h| h.id == host.id) {
         Some(existing) => {
@@ -2102,6 +2160,14 @@ pub(crate) struct SshEffective {
     proxy_jump: Option<String>,
 }
 
+/// 本机路径里开头的 `~/` 按用户目录展开（ssh 配置和私钥路径常这样写）
+fn expand_home(path: &str, home: Option<&std::path::Path>) -> std::path::PathBuf {
+    match (path.strip_prefix("~/").or(path.strip_prefix("~\\")), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => std::path::PathBuf::from(path),
+    }
+}
+
 /// 解析 `ssh -G` 的输出：每行 `关键字 值`，关键字为小写；identityfile 可有多行
 fn parse_ssh_g(stdout: &str, home: Option<&std::path::Path>) -> SshEffective {
     let mut eff = SshEffective { port: 22, ..Default::default() };
@@ -2113,15 +2179,10 @@ fn parse_ssh_g(stdout: &str, home: Option<&std::path::Path>) -> SshEffective {
             "user" => eff.user = value.to_string(),
             "port" => eff.port = value.parse().unwrap_or(22),
             "proxyjump" if value != "none" => eff.proxy_jump = Some(value.to_string()),
-            "identityfile" => {
-                // ~ 开头按本机用户目录展开后再判断文件是否存在
-                let path = match (value.strip_prefix("~/").or(value.strip_prefix("~\\")), home) {
-                    (Some(rest), Some(home)) => home.join(rest),
-                    _ => std::path::PathBuf::from(value),
-                };
-                if path.is_file() && !eff.identity_files.iter().any(|f| f == value) {
-                    eff.identity_files.push(value.to_string());
-                }
+            "identityfile"
+                if expand_home(value, home).is_file() && !eff.identity_files.iter().any(|f| f == value) =>
+            {
+                eff.identity_files.push(value.to_string());
             }
             _ => {}
         }
@@ -2685,6 +2746,27 @@ mod tests {
         assert!(validate_host(&host("h", "  -oProxyCommand=calc")).is_err());
         assert!(validate_host(&host("h", "win pc")).is_err());
         assert!(validate_host(&host("h", "   ")).is_err());
+    }
+
+    #[test]
+    fn remote_dir_scripts() {
+        // Linux 走 sh：路径单引号转义，create 决定是否 mkdir
+        let script = decode_sh(&remote_dir_command(&linux(), "/workspace/it's", true));
+        assert!(script.starts_with(r"p='/workspace/it'\''s'"));
+        assert!(script.contains("elif true; then mkdir -p -- \"$p\""));
+        let script = decode_sh(&remote_dir_command(&linux(), "/w", false));
+        assert!(script.contains("elif false;"));
+        // Windows 走 PowerShell
+        let win = RemoteHost { id: "w".into(), destination: "w".into(), ..Default::default() };
+        assert!(remote_dir_command(&win, r"C:\a", true).starts_with("powershell -NoProfile"));
+    }
+
+    #[test]
+    fn home_expansion() {
+        let home = std::path::Path::new(r"C:\Users\me");
+        assert_eq!(expand_home("~/.ssh/id", Some(home)), home.join(".ssh/id"));
+        assert_eq!(expand_home(r"D:\k\id", Some(home)), std::path::PathBuf::from(r"D:\k\id"));
+        assert_eq!(expand_home("~/.ssh/id", None), std::path::PathBuf::from("~/.ssh/id"));
     }
 
     #[test]

@@ -85,6 +85,7 @@ export default {
   'backendErr.unknown_network': '未知的网络方式',
   'backendErr.ssh_spawn': '无法启动 ssh（请确认系统已安装 OpenSSH 客户端）',
   'backendErr.ssh_config_failed': '读取 ssh 配置失败',
+  'backendErr.identity_not_found': '私钥文件不存在',
   'backendErr.ssh_wait': '等待 ssh 结束失败',
   'backendErr.scp_spawn': '无法启动 scp（请确认系统已安装 OpenSSH 客户端）',
   'backendErr.serialize_failed': '序列化失败',

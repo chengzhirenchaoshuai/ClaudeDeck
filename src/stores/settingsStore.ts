@@ -46,6 +46,9 @@ export function mapSessionModeToPermissionMode(mode: SessionMode): CliPermission
 }
 /** 模型 / 思考档位选“CLI 默认”时的值：启动 CLI 时不传对应参数，沿用 CLI 自己的配置 */
 export const CLI_DEFAULT = 'cli-default';
+
+/** 每台远程主机记住的最近目录条数 */
+export const RECENT_REMOTE_PATHS_MAX = 8;
 export type ThinkingLevel = typeof CLI_DEFAULT | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type ContextWindowMode = 'default' | 'large1m';
 
@@ -212,6 +215,8 @@ interface SettingsState {
   proxyUrl: string;
   /** 代理不可用时禁止直连（默认开启）：找不到代理或代理连不上时拒绝联网，不退回直连 */
   proxyStrict: boolean;
+  /** 每台远程主机最近用来新建对话的目录（用户输入的远端路径），新的在前 */
+  recentRemotePaths: Record<string, string[]>;
   /** 新会话的默认模型（默认 CLI_DEFAULT，即沿用 CLI 自己的模型）。
    *  只在「跟随 CLI 配置」开启时起作用：那种模式下模型按会话记忆，没有快照的新会话用这里的值兜底。 */
   defaultModel: string;
@@ -282,6 +287,10 @@ interface SettingsState {
   toggleFollowCli: () => void;
   setProxyUrl: (url: string) => void;
   toggleProxyStrict: () => void;
+  /** 记一条远程主机最近用过的目录 */
+  addRecentRemotePath: (hostId: string, path: string) => void;
+  /** 删掉某台主机的最近目录（删除主机时用） */
+  clearRecentRemotePaths: (hostId: string) => void;
   /** 设置新会话的默认模型；当前选择还停在原默认值时一并切过去 */
   setDefaultModel: (model: string) => void;
   /** 设置新会话的默认思考档位；当前选择还停在原默认值时一并切过去 */
@@ -379,6 +388,7 @@ export const useSettingsStore = create<SettingsState>()(
       followCli: true,
       proxyUrl: '',
       proxyStrict: true,
+      recentRemotePaths: {},
       defaultModel: CLI_DEFAULT,
       defaultThinkingLevel: CLI_DEFAULT as ThinkingLevel,
       lastCliModel: '',
@@ -515,6 +525,26 @@ export const useSettingsStore = create<SettingsState>()(
       toggleProxyStrict: () =>
         set((state) => ({ proxyStrict: !state.proxyStrict })),
 
+      addRecentRemotePath: (hostId, path) =>
+        set((state) => {
+          const p = path.trim();
+          if (!p) return {};
+          // 斜杠方向、末尾斜杠不同的同一目录只留一条
+          const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '');
+          const list = (state.recentRemotePaths[hostId] ?? []).filter((x) => norm(x) !== norm(p));
+          return {
+            recentRemotePaths: { ...state.recentRemotePaths, [hostId]: [p, ...list].slice(0, RECENT_REMOTE_PATHS_MAX) },
+          };
+        }),
+
+      clearRecentRemotePaths: (hostId) =>
+        set((state) => {
+          if (!(hostId in state.recentRemotePaths)) return {};
+          const next = { ...state.recentRemotePaths };
+          delete next[hostId];
+          return { recentRemotePaths: next };
+        }),
+
       setDefaultModel: (model) =>
         set((state) => ({
           defaultModel: model,
@@ -558,7 +588,7 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'tokenicode-settings',
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 29,
+      version: 30,
       migrate: (persistedState: unknown, version: number) => {
         const persisted = persistedState as Record<string, unknown>;
         if (version === 0) {
@@ -702,6 +732,10 @@ export const useSettingsStore = create<SettingsState>()(
           persisted.proxyUrl = '';
           persisted.proxyStrict = true;
         }
+        if (version < 30) {
+          // 新增：远程主机最近用过的目录
+          persisted.recentRemotePaths = {};
+        }
         return persisted;
       },
       partialize: (state) => ({
@@ -735,6 +769,7 @@ export const useSettingsStore = create<SettingsState>()(
         followCli: state.followCli,
         proxyUrl: state.proxyUrl,
         proxyStrict: state.proxyStrict,
+        recentRemotePaths: state.recentRemotePaths,
         defaultModel: state.defaultModel,
         defaultThinkingLevel: state.defaultThinkingLevel,
         lastCliModel: state.lastCliModel,

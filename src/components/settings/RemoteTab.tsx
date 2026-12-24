@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { bridge } from '../../lib/tauri-bridge';
+import { getHomeDirOnce } from '../../lib/home-dir';
 import type {
   RemoteHost, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform, NetGuardStatus,
 } from '../../lib/tauri-bridge';
@@ -84,6 +86,10 @@ export function RemoteTab() {
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [configs, setConfigs] = useState<Record<string, RemoteConfig | string>>({});
   const [readingConfig, setReadingConfig] = useState<string | null>(null);
+  // 新建对话前检查远端目录：正在检查的主机，以及检查不通过的原因
+  const [checkingDir, setCheckingDir] = useState<string | null>(null);
+  const [dirErrors, setDirErrors] = useState<Record<string, string>>({});
+  const recentRemotePaths = useSettingsStore((s) => s.recentRemotePaths);
 
   const remoteErrors = useSessionStore((s) => s.remoteErrors);
   const isRemoteLoading = useSessionStore((s) => s.isRemoteLoading);
@@ -160,6 +166,7 @@ export function RemoteTab() {
   const handleDelete = async (id: string) => {
     if (!confirm(t('remote.confirmDelete'))) return;
     await bridge.deleteRemoteHost(id).catch(() => {});
+    useSettingsStore.getState().clearRecentRemotePaths(id);
     await loadHosts();
     fetchRemoteSessions();
   };
@@ -187,6 +194,50 @@ export function RemoteTab() {
     if (!result.ok) return;
     const net = await bridge.getRemoteNetStatus(id).catch((e) => String(e));
     setNetResults((prev) => ({ ...prev, [id]: net }));
+  };
+
+  /** 选择私钥文件，默认打开 ~/.ssh */
+  const pickIdentity = async () => {
+    if (!form) return;
+    const home = await getHomeDirOnce();
+    const selected = await openDialog({
+      multiple: false,
+      directory: false,
+      title: t('remote.identityPick'),
+      defaultPath: home ? `${home.replace(/[\\/]+$/, '')}\\.ssh` : undefined,
+    }).catch(() => null);
+    if (typeof selected === 'string') setForm({ ...form, identityFile: selected });
+  };
+
+  /** 新建对话：先确认远端目录存在，不存在时询问是否创建；检查不了时询问是否仍然新建 */
+  const handleNewChat = async (hostId: string) => {
+    const path = (paths[hostId] || '').trim();
+    if (!path) return;
+    setCheckingDir(hostId);
+    setDirErrors((prev) => { const next = { ...prev }; delete next[hostId]; return next; });
+    const fail = (msg: string) => setDirErrors((prev) => ({ ...prev, [hostId]: msg }));
+    try {
+      let status: Awaited<ReturnType<typeof bridge.remoteDir>> | null = null;
+      try {
+        status = await bridge.remoteDir(hostId, path, false);
+      } catch (e) {
+        const go = await ask(t('remote.dir.checkFailed').replace('{error}', String(e)), { kind: 'warning' });
+        if (!go) return fail(String(e));
+      }
+      if (status === 'file') return fail(t('remote.dir.isFile'));
+      if (status === 'missing') {
+        if (!(await ask(t('remote.dir.createConfirm').replace('{path}', path)))) return;
+        try {
+          await bridge.remoteDir(hostId, path, true);
+        } catch (e) {
+          return fail(String(e));
+        }
+      }
+      useSettingsStore.getState().addRecentRemotePath(hostId, path);
+      startRemoteDraft(hostId, path);
+    } finally {
+      setCheckingDir(null);
+    }
   };
 
   const handleReadConfig = async (id: string) => {
@@ -258,8 +309,13 @@ export function RemoteTab() {
             </label>
             <label className="block text-xs text-text-secondary">
               {t('remote.identity')}
-              <input className={`${INPUT_CLS} mt-1`} value={form.identityFile}
-                onChange={(e) => setForm({ ...form, identityFile: e.target.value })} />
+              <div className="mt-1 flex gap-1">
+                <input className={INPUT_CLS} value={form.identityFile} spellCheck={false}
+                  onChange={(e) => setForm({ ...form, identityFile: e.target.value })} />
+                <button type="button" className={`${BTN_CLS} whitespace-nowrap`} onClick={pickIdentity}>
+                  {t('remote.identityPick')}
+                </button>
+              </div>
             </label>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -360,15 +416,30 @@ export function RemoteTab() {
             {remoteErrors[host.id] && <RemoteErrorText raw={remoteErrors[host.id]} />}
 
             <div className="flex items-center gap-2">
-              <input className={INPUT_CLS}
+              <input className={INPUT_CLS} spellCheck={false}
                 placeholder={t(host.platform === 'linux' ? 'remote.pathPlaceholderLinux' : 'remote.pathPlaceholder')}
                 value={paths[host.id] || ''}
-                onChange={(e) => setPaths({ ...paths, [host.id]: e.target.value })} />
-              <button className={`${BTN_CLS} whitespace-nowrap`} disabled={!(paths[host.id] || '').trim()}
-                onClick={() => startRemoteDraft(host.id, paths[host.id] || '')}>
-                {t('remote.newChat')}
+                onChange={(e) => setPaths({ ...paths, [host.id]: e.target.value })}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleNewChat(host.id); }} />
+              <button className={`${BTN_CLS} whitespace-nowrap`}
+                disabled={!(paths[host.id] || '').trim() || checkingDir === host.id}
+                onClick={() => handleNewChat(host.id)}>
+                {checkingDir === host.id ? t('remote.dir.checking') : t('remote.newChat')}
               </button>
             </div>
+            {dirErrors[host.id] && <RemoteErrorText raw={dirErrors[host.id]} />}
+            {(recentRemotePaths[host.id]?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                <span className="text-text-tertiary">{t('remote.dir.recent')}</span>
+                {recentRemotePaths[host.id].map((p) => (
+                  <button key={p} title={p}
+                    className="max-w-[16rem] truncate px-1.5 py-0.5 rounded bg-bg-secondary text-text-muted hover:text-text-primary"
+                    onClick={() => setPaths({ ...paths, [host.id]: p })}>
+                    {p}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="text-[11px] text-text-tertiary">{t('remote.notSupportedFiles')}</div>
 
             {config && (typeof config === 'string'

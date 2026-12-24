@@ -539,6 +539,9 @@ export const bridge = {
   saveRemoteHost: (host: RemoteHost) => invoke<void>('save_remote_host', { host }),
   deleteRemoteHost: (id: string) => invoke<void>('delete_remote_host', { id }),
   listSshConfigHosts: () => invoke<string[]>('list_ssh_config_hosts'),
+  /** 新建远程对话前查看远端目录；create 为 true 且不存在时创建 */
+  remoteDir: (hostId: string, remotePath: string, create: boolean) =>
+    invoke<'dir' | 'file' | 'missing' | 'created'>('remote_dir', { hostId, remotePath, create }),
   /** 用 ssh -G 查看连接目标在 ssh 配置展开后实际生效的参数（不连接远端） */
   resolveSshDestination: (destination: string) =>
     invoke<SshEffective>('resolve_ssh_destination', { destination }),
