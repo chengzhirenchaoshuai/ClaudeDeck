@@ -40,11 +40,59 @@ pub struct RemoteHost {
     /// 远端平台：`"windows"` 或 `"linux"`。旧配置没有这个字段，按 Windows 处理
     #[serde(default)]
     pub platform: Option<String>,
+    /// 网络方式，见 `NetworkMode`。旧配置没有这个字段，按 `auto` 处理
+    #[serde(default)]
+    pub network: Option<String>,
+    /// `network` 为 `fixed` 时使用的代理地址，如 `http://127.0.0.1:7890`
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+}
+
+/// 远端怎么上网，决定启动会话时怎样处理代理变量
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkMode {
+    /// 在远端找代理（CLI 配置、环境变量、常用端口），探测到的才注入
+    Auto,
+    /// 透明代理或直连环境（如 GoldCage）：不探测、不注入任何代理变量，严格模式也不拦截
+    Transparent,
+    /// 使用主机设置里填写的代理地址，不探测
+    Fixed,
 }
 
 impl RemoteHost {
     pub fn is_linux(&self) -> bool {
         self.platform.as_deref() == Some("linux")
+    }
+
+    pub fn network_mode(&self) -> NetworkMode {
+        match self.network.as_deref() {
+            Some("transparent") => NetworkMode::Transparent,
+            // 地址不合法（手改配置文件）时退回 auto，不注入一个坏掉的代理变量
+            Some("fixed") if validate_proxy_url(self.fixed_proxy()).is_ok() => NetworkMode::Fixed,
+            _ => NetworkMode::Auto,
+        }
+    }
+
+    /// fixed 模式的代理地址（已在保存时校验过）
+    fn fixed_proxy(&self) -> &str {
+        self.proxy_url.as_deref().map(str::trim).unwrap_or("")
+    }
+}
+
+/// 代理地址只允许 `http/https/socks5/socks5h://主机:端口` 这类常见写法，且只含 URL 安全字符：
+/// 它会拼进远端脚本（虽然都加了引号），限制字符集是多一道保险。
+fn validate_proxy_url(url: &str) -> Result<(), String> {
+    let lower = url.to_ascii_lowercase();
+    let scheme_ok = ["http://", "https://", "socks5://", "socks5h://"].iter().any(|s| lower.starts_with(s));
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
+    let chars_ok = url.chars().all(|c| c.is_ascii_alphanumeric() || "-._~:/@[]%".contains(c));
+    let port_ok = rest
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.trim_end_matches('/').parse::<u16>().is_ok_and(|p| p > 0));
+    if scheme_ok && chars_ok && port_ok {
+        Ok(())
+    } else {
+        Err(format!("代理地址格式不对：{}（示例：http://127.0.0.1:7890、socks5://127.0.0.1:1080）", url))
     }
 }
 
@@ -179,12 +227,8 @@ fn quote_cmd_arg(arg: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// 在远端机器上找代理，启动 claude 和「网络与安全」页的远端检测共用。
-/// 结果放在 `$proxy`、`$source`（config/env/probe/none）、`$reachable`。
-///
-/// 本机设置里的代理地址对远端没有意义，所以在远端依次取：CLI 配置 settings.json 的 env
-/// （CLI 会用它覆盖环境变量，所以优先）、环境变量、常用端口探测。
-const REMOTE_PROXY_DETECT: &str = r#"
+/// 测试代理端口能否连上，`REMOTE_PROXY_DETECT` 和 fixed 模式共用
+const PS_TEST_PROXY_PORT: &str = r#"
 function Test-ProxyPort($url) {
   $c = New-Object System.Net.Sockets.TcpClient
   try {
@@ -192,6 +236,15 @@ function Test-ProxyPort($url) {
     return ($c.BeginConnect($u.Host, $u.Port, $null, $null).AsyncWaitHandle.WaitOne(1000) -and $c.Connected)
   } catch { return $false } finally { $c.Close() }
 }
+"#;
+
+/// 在远端机器上找代理（auto 网络方式），启动 claude 和「网络与安全」页的远端检测共用。
+/// 结果放在 `$proxy`、`$source`（config/env/probe/none）、`$reachable`。要接在 `PS_TEST_PROXY_PORT` 之后。
+///
+/// 本机设置里的代理地址对远端没有意义，所以在远端依次取：CLI 配置 settings.json 的 env
+/// （CLI 会用它覆盖环境变量，所以优先）、环境变量、常用端口探测。
+/// Linux 上环境变量区分大小写，`ps_proxy_detect` 会另外补上大写的变量名。
+const REMOTE_PROXY_DETECT: &str = r#"
 $names = 'https_proxy', 'all_proxy', 'http_proxy'
 $proxy = $null
 $source = 'none'
@@ -219,22 +272,61 @@ if ($proxy) {
 }
 "#;
 
+fn network_name(mode: NetworkMode) -> &'static str {
+    match mode {
+        NetworkMode::Auto => "auto",
+        NetworkMode::Transparent => "transparent",
+        NetworkMode::Fixed => "fixed",
+    }
+}
+
+/// 按主机的网络方式生成 PowerShell 的代理判断部分，结果同样放在 `$proxy`、`$source`、`$reachable`：
+/// auto 在远端查找；fixed 用设置里的地址、只测端口；transparent 不找代理（`$source = 'transparent'`）。
+fn ps_proxy_detect(host: &RemoteHost) -> String {
+    match host.network_mode() {
+        NetworkMode::Auto if host.is_linux() => format!(
+            "{}{}",
+            PS_TEST_PROXY_PORT,
+            REMOTE_PROXY_DETECT.replacen("\n$proxy = $null", "\n$names += $names.ToUpper()\n$proxy = $null", 1)
+        ),
+        NetworkMode::Auto => format!("{}{}", PS_TEST_PROXY_PORT, REMOTE_PROXY_DETECT),
+        NetworkMode::Fixed => format!(
+            "{}$proxy = {}\n$source = 'fixed'\n$reachable = Test-ProxyPort $proxy\n",
+            PS_TEST_PROXY_PORT,
+            ps_quote(host.fixed_proxy())
+        ),
+        NetworkMode::Transparent => "$proxy = $null\n$source = 'transparent'\n$reachable = $false\n".to_string(),
+    }
+}
+
+fn ps_proxy_apply(host: &RemoteHost, strict_proxy: bool) -> String {
+    let fail = if host.network_mode() == NetworkMode::Fixed {
+        "'远程主机设置里指定的代理连不上'"
+    } else {
+        "if ($proxy) { '远程主机上配置的代理连不上' } else { '远程主机上没有找到可用的代理' }"
+    };
+    REMOTE_PROXY_APPLY
+        .replace("__STRICT__", if strict_proxy { "$true" } else { "$false" })
+        .replace("__FAIL__", fail)
+}
+
 /// 远端启动 claude 前的代理处理（接在 `REMOTE_PROXY_DETECT` 之后），与本机
 /// `network::child_proxy_env` 的策略对应：CLI 不读 Windows 系统代理，不注入就会直连
 /// （被防火墙拦下时会话一直重试，界面没有回应）。
 ///
 /// `__STRICT__` 替换为 `$true`/`$false`：严格模式下没有可用代理就报错退出，不启动 claude。
+/// `__FAIL__` 按网络方式替换成报错开头那句（见 `ps_proxy_apply`），只放当前模式用得到的文案，省命令长度。
 /// 错误信息直接写 UTF-8 字节：没有控制台时 PowerShell 按系统代码页输出，中文会乱码。
 const REMOTE_PROXY_APPLY: &str = r#"
 if (__STRICT__ -and -not $reachable) {
-  $fail = if ($proxy) { '远程主机上配置的代理连不上' } else { '远程主机上没有找到可用的代理' }
-  $b = [Text.Encoding]::UTF8.GetBytes($fail + '，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动 Clash 等代理软件。' + "`n")
+  $fail = __FAIL__
+  $b = [Text.Encoding]::UTF8.GetBytes($fail + '，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动 Clash 等代理软件，或修改该主机的网络方式。' + "`n")
   $e = [Console]::OpenStandardError()
   $e.Write($b, 0, $b.Length)
   $e.Flush()
   exit 1
 }
-if ($source -eq 'probe') {
+if ($source -in 'probe', 'fixed') {
   $env:HTTPS_PROXY = $proxy
   $env:HTTP_PROXY = $proxy
   if ($proxy -like 'socks*') { $env:ALL_PROXY = $proxy }
@@ -249,11 +341,17 @@ if (-not $env:NO_PROXY) { $env:NO_PROXY = 'localhost,127.0.0.1,::1' }
 /// `__CURL__` / `__NULL__` 按平台替换：Windows 是 `curl.exe` / `NUL`，Linux 是 `curl` / `/dev/null`
 /// （Linux 上写 NUL 会在当前目录生成一个叫 NUL 的文件）。
 /// 防火墙、注册表系统代理两项只有 Windows 有，Linux 上脚本照样跑，取不到就返回空，由 `platform` 字段告诉前端不适用。
+///
+/// transparent 模式没有代理，直接访问（网络由远端环境接管），另外查一次出口 IP（ipinfo.io），
+/// 方便看出走的是哪条线路。
 const REMOTE_NET_STATUS: &str = r#"
 $api = $null
-if ($reachable) {
+$egress = $null
+$direct = $source -eq 'transparent'
+if ($reachable -or $direct) {
   $env:NO_PROXY = $null
-  $r = [string](& __CURL__ -q -s -o __NULL__ --ssl-no-revoke --connect-timeout 8 --max-time 12 -x $proxy -w '%{http_code};%{time_total};%{errormsg}' https://api.anthropic.com/v1/models)
+  $px = if ($direct) { @() } else { @('-x', $proxy) }
+  $r = [string](& __CURL__ -q -s -o __NULL__ --ssl-no-revoke --connect-timeout 8 --max-time 12 @px -w '%{http_code};%{time_total};%{errormsg}' https://api.anthropic.com/v1/models)
   $f = $r.Split(';', 3)
   $status = $null
   $err = $null
@@ -261,6 +359,12 @@ if ($reachable) {
   if ($f.Count -ge 2) { $ms = [int](1000 * [double]::Parse($f[1], [Globalization.CultureInfo]::InvariantCulture)) }
   if ($f[0] -match '^[1-9]\d\d$') { $status = [int]$f[0] } else { $err = if ($f.Count -ge 3 -and $f[2]) { $f[2] } else { 'curl: ' + $LASTEXITCODE } }
   $api = [pscustomobject]@{ status = $status; error = $err; millis = $ms }
+}
+if ($direct) {
+  try {
+    $j = ([string]((& __CURL__ -q -s --ssl-no-revoke --connect-timeout 8 --max-time 12 https://ipinfo.io/json) -join '')) | ConvertFrom-Json
+    if ($j.ip) { $egress = [pscustomobject]@{ ip = [string]$j.ip; city = [string]$j.city; org = [string]$j.org } }
+  } catch {}
 }
 $enabled = $null
 $fwError = $null
@@ -282,7 +386,7 @@ if ($cli) {
 $is = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
 $sys = $null
 if ($is.ProxyEnable -eq 1 -and $is.ProxyServer) { $sys = [string]$is.ProxyServer }
-Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy; proxySource = $source; proxyReachable = $reachable; systemProxy = $sys; firewallEnabled = $enabled; firewallError = $fwError; programs = @($programs); api = $api }) -Depth 4 -Compress)
+Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy; proxySource = $source; proxyReachable = $reachable; systemProxy = $sys; firewallEnabled = $enabled; firewallError = $fwError; programs = @($programs); api = $api; egress = $egress }) -Depth 4 -Compress)
 "#;
 
 /// 远端的网络与安全状态：代理、经代理访问 Anthropic、防火墙是否拦截远端 CLI。
@@ -291,7 +395,7 @@ pub async fn get_remote_net_status(host_id: String) -> Result<Value, String> {
     let host = find_host(&host_id)?;
     let (curl, null) = if host.is_linux() { ("curl", "/dev/null") } else { ("curl.exe", "NUL") };
     let status_script = REMOTE_NET_STATUS.replace("__CURL__", curl).replace("__NULL__", null);
-    let script = format!("{}{}", REMOTE_PROXY_DETECT, status_script);
+    let script = format!("{}{}", ps_proxy_detect(&host), status_script);
     let (stdout, stderr, code) =
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(45)).await?;
     if code != 0 {
@@ -306,6 +410,7 @@ pub async fn get_remote_net_status(host_id: String) -> Result<Value, String> {
     // 是否禁止直连由发起会话的本机决定，见 build_remote_claude_command 的 strict_proxy
     status["strict"] = Value::Bool(crate::proxy_strict());
     status["platform"] = Value::String(if host.is_linux() { "linux" } else { "windows" }.to_string());
+    status["network"] = Value::String(network_name(host.network_mode()).to_string());
     Ok(status)
 }
 
@@ -340,7 +445,7 @@ pub fn build_remote_claude_command(
     }
     check_env_names(env)?;
     if host.is_linux() {
-        return build_posix_claude_command(remote_path, env, args, strict_proxy);
+        return build_posix_claude_command(host, remote_path, env, args, strict_proxy);
     }
     let win_path = native_path(remote_path);
     // 关掉进度输出：否则首次加载模块时的进度记录会以 CLIXML 形式写到 stderr，显示成乱码
@@ -349,9 +454,11 @@ pub fn build_remote_claude_command(
     for (key, value) in env {
         script.push_str(&format!("$env:{} = {}\n", key, ps_quote(value)));
     }
-    script.push_str(&compact_script(REMOTE_PROXY_DETECT));
-    let apply = REMOTE_PROXY_APPLY.replace("__STRICT__", if strict_proxy { "$true" } else { "$false" });
-    script.push_str(&compact_script(&apply));
+    // transparent：网络由远端环境接管，不找代理、不注入任何代理变量（NO_PROXY 也不加），严格模式也不拦
+    if host.network_mode() != NetworkMode::Transparent {
+        script.push_str(&compact_script(&ps_proxy_detect(host)));
+        script.push_str(&compact_script(&ps_proxy_apply(host, strict_proxy)));
+    }
     let mut claude = String::from("claude");
     for arg in args {
         claude.push(' ');
@@ -378,21 +485,26 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Linux 远端 `auto` 网络方式的代理处理，语义与 `REMOTE_PROXY_DETECT` + `REMOTE_PROXY_APPLY` 一致：
-/// 依次看 CLI 配置 settings.json 的 env、环境变量、常用端口探测；只有探测到的代理才注入
-/// （配置和环境变量里的 CLI 自己会用）。端口连通性用 bash 的 `/dev/tcp` 测试，远端没有 bash 或
-/// `timeout` 时一律视为连不上，严格模式下宁可拒绝启动也不直连。
-/// settings.json 只用 grep 看有没有配置代理（sh 里解析 JSON 不现实），有就视为可用。
-/// `__STRICT__` 替换为 1 / 0。
-const POSIX_PROXY_AUTO: &str = r#"tcp() { timeout 1 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
+/// Linux 远端的端口测试函数：`hp <代理地址>` 测试地址里的主机和端口能否连上。用 bash 的 `/dev/tcp`，
+/// 远端没有 bash 或 `timeout` 时一律视为连不上，严格模式下宁可拒绝启动也不直连。
+const POSIX_TCP: &str = r#"tcp() { timeout 1 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
 hp() { x=${1#*://}; x=${x##*@}; x=${x%%/*}; tcp "${x%:*}" "${x##*:}"; }
-p=; src=none; ok=
+"#;
+
+/// Linux 远端 `auto` 网络方式的代理查找，语义与 `REMOTE_PROXY_DETECT` 一致：
+/// 依次看 CLI 配置 settings.json 的 env、环境变量、常用端口探测，结果放在 `$p`、`$src`、`$ok`。
+/// settings.json 只用 grep 看有没有配置代理（sh 里解析 JSON 不现实），有就视为可用。
+const POSIX_PROXY_AUTO: &str = r#"p=; src=none; ok=
 cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
 if [ -f "$cfg" ] && grep -qiE '"(https|all|http)_proxy"[[:space:]]*:[[:space:]]*"[^"]' "$cfg"; then src=config; ok=1; fi
 if [ $src = none ]; then for v in "$https_proxy" "$HTTPS_PROXY" "$all_proxy" "$ALL_PROXY" "$http_proxy" "$HTTP_PROXY"; do if [ -n "$v" ]; then p=$v; src=env; if hp "$v"; then ok=1; fi; break; fi; done; fi
 if [ $src = none ]; then for u in http://127.0.0.1:7890 http://127.0.0.1:7897 http://127.0.0.1:6152 socks5://127.0.0.1:1080; do if hp "$u"; then p=$u; src=probe; ok=1; break; fi; done; fi
-if [ __STRICT__ = 1 ] && [ -z "$ok" ]; then if [ -n "$p" ]; then m='远程主机上配置的代理连不上'; else m='远程主机上没有找到可用的代理'; fi; echo "$m，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动代理软件，或在远程主机设置里把网络方式改为透明代理。" >&2; exit 1; fi
-if [ $src = probe ]; then export HTTPS_PROXY="$p" HTTP_PROXY="$p"; case $p in socks*) export ALL_PROXY="$p";; esac; fi
+"#;
+
+/// Linux 远端启动 claude 前的代理处理，语义与 `REMOTE_PROXY_APPLY` 一致：严格模式下没有可用代理
+/// 就报错退出；探测到的（probe）和设置里指定的（fixed）代理注入环境变量。`__STRICT__` 替换为 1 / 0。
+const POSIX_PROXY_APPLY: &str = r#"if [ __STRICT__ = 1 ] && [ -z "$ok" ]; then if [ $src = fixed ]; then m='远程主机设置里指定的代理连不上'; elif [ -n "$p" ]; then m='远程主机上配置的代理连不上'; else m='远程主机上没有找到可用的代理'; fi; echo "$m，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动代理软件；远端由透明代理接管网络时，在远程主机设置里把网络方式改为透明代理。" >&2; exit 1; fi
+if [ $src = probe ] || [ $src = fixed ]; then export HTTPS_PROXY="$p" HTTP_PROXY="$p"; case $p in socks*) export ALL_PROXY="$p";; esac; fi
 [ -n "$NO_PROXY" ] || export NO_PROXY='localhost,127.0.0.1,::1'
 "#;
 
@@ -406,6 +518,7 @@ if [ $src = probe ]; then export HTTPS_PROXY="$p" HTTP_PROXY="$p"; case $p in so
 /// 脚本里每个路径、变量值、参数都用 POSIX 单引号括起来，内嵌双引号原样保留（`--settings` 的 JSON 没问题）。
 /// 最后用 `exec` 让 claude 替换掉 sh 进程，本机结束 ssh 时信号直接到 claude。
 fn build_posix_claude_command(
+    host: &RemoteHost,
     remote_path: &str,
     env: &[(&str, &str)],
     args: &[String],
@@ -418,7 +531,20 @@ fn build_posix_claude_command(
     for (key, value) in env {
         script.push_str(&format!("export {}={}\n", key, sh_quote(value)));
     }
-    script.push_str(&POSIX_PROXY_AUTO.replace("__STRICT__", if strict_proxy { "1" } else { "0" }));
+    // transparent：不找代理、不注入任何代理变量（NO_PROXY 也不加），严格模式也不拦
+    let detect = match host.network_mode() {
+        NetworkMode::Auto => Some(POSIX_PROXY_AUTO.to_string()),
+        NetworkMode::Fixed => Some(format!(
+            "p={}; src=fixed; ok=; if hp \"$p\"; then ok=1; fi\n",
+            sh_quote(host.fixed_proxy())
+        )),
+        NetworkMode::Transparent => None,
+    };
+    if let Some(detect) = detect {
+        script.push_str(POSIX_TCP);
+        script.push_str(&detect);
+        script.push_str(&POSIX_PROXY_APPLY.replace("__STRICT__", if strict_proxy { "1" } else { "0" }));
+    }
     script.push_str("exec claude");
     for arg in args {
         script.push(' ');
@@ -1913,11 +2039,21 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
             return Err(format!("未知的远端平台: {}", p));
         }
     }
+    match host.network.as_deref() {
+        None | Some("auto") | Some("transparent") => {}
+        Some("fixed") => validate_proxy_url(host.fixed_proxy())?,
+        Some(other) => return Err(format!("未知的网络方式: {}", other)),
+    }
+    host.proxy_url = host.proxy_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     let mut hosts = load_hosts()?;
     match hosts.iter_mut().find(|h| h.id == host.id) {
         Some(existing) => {
             if host.platform.is_none() {
                 host.platform = existing.platform.take();
+            }
+            if host.network.is_none() {
+                host.network = existing.network.take();
+                host.proxy_url = existing.proxy_url.take();
             }
             *existing = host
         }
@@ -2174,7 +2310,7 @@ mod tests {
 
     #[test]
     fn vscode_uri_for_windows_path() {
-        let host = RemoteHost { id: "h".into(), destination: "me@win-pc".into(), port: Some(22), identity_file: None, platform: None };
+        let host = RemoteHost { id: "h".into(), destination: "me@win-pc".into(), port: Some(22), identity_file: None, ..Default::default() };
         assert_eq!(
             vscode_remote_uri(&host, "C:/Users/me/my proj").unwrap(),
             "vscode-remote://ssh-remote+me@win-pc/c:/Users/me/my%20proj"
@@ -2184,13 +2320,13 @@ mod tests {
 
     #[test]
     fn vscode_uri_rejects_custom_port() {
-        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None, platform: None };
+        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None, ..Default::default() };
         assert!(vscode_remote_uri(&host, "C:/p").is_err());
     }
 
     #[test]
     fn terminal_args_include_port_and_cd() {
-        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None, platform: None };
+        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None, ..Default::default() };
         let args = remote_terminal_args(&host, "C:/p").unwrap();
         assert_eq!(&args[..4], ["-t", "-p", "2222", "win-pc"]);
         assert!(args[4].starts_with("powershell -NoLogo -NoExit -EncodedCommand "));
@@ -2247,7 +2383,7 @@ mod tests {
     }
 
     fn host(id: &str, destination: &str) -> RemoteHost {
-        RemoteHost { id: id.into(), destination: destination.into(), port: None, identity_file: None, platform: None }
+        RemoteHost { id: id.into(), destination: destination.into(), port: None, identity_file: None, ..Default::default() }
     }
 
     /// 旧配置（没有 platform 字段）的 Windows 主机
@@ -2337,6 +2473,55 @@ mod tests {
         assert!(loose.contains("if [ 0 = 1 ]"));
     }
 
+    fn with_network(mut h: RemoteHost, network: &str, proxy: Option<&str>) -> RemoteHost {
+        h.network = Some(network.into());
+        h.proxy_url = proxy.map(Into::into);
+        h
+    }
+
+    #[test]
+    fn proxy_url_validation() {
+        for ok in ["http://127.0.0.1:7890", "socks5://127.0.0.1:1080", "https://u:p@proxy.lan:8443/", "http://[::1]:7890"] {
+            assert!(validate_proxy_url(ok).is_ok(), "应接受 {}", ok);
+        }
+        for bad in ["127.0.0.1:7890", "ftp://h:21", "http://h", "http://h:0", "http://h:7890'; rm", "http://h:7890 x"] {
+            assert!(validate_proxy_url(bad).is_err(), "应拒绝 {}", bad);
+        }
+        // 地址不合法的 fixed 退回 auto
+        assert_eq!(with_network(linux(), "fixed", Some("bad")).network_mode(), NetworkMode::Auto);
+        assert_eq!(with_network(linux(), "fixed", Some(" http://h:1 ")).network_mode(), NetworkMode::Fixed);
+        assert_eq!(linux().network_mode(), NetworkMode::Auto);
+    }
+
+    #[test]
+    fn transparent_injects_no_proxy_vars() {
+        let lx = with_network(linux(), "transparent", None);
+        let script = decode_sh(&build_remote_claude_command(&lx, "p", &[], &[], true).unwrap());
+        for word in ["PROXY", "hp ", "$ok"] {
+            assert!(!script.contains(word), "transparent 脚本不应包含 {:?}：{}", word, script);
+        }
+        let win = with_network(win(), "transparent", None);
+        let script = decode_encoded_command(&build_remote_claude_command(&win, "C:/p", &[], &[], true).unwrap());
+        assert!(!script.contains("PROXY") && !script.contains("$reachable"), "{}", script);
+        assert!(script.contains("cmd /c --% claude"));
+    }
+
+    #[test]
+    fn fixed_proxy_is_used_without_probing() {
+        let lx = with_network(linux(), "fixed", Some("http://10.0.0.2:3128"));
+        let script = decode_sh(&build_remote_claude_command(&lx, "p", &[], &[], true).unwrap());
+        assert!(script.contains("p='http://10.0.0.2:3128'; src=fixed; ok=; if hp \"$p\"; then ok=1; fi"));
+        assert!(!script.contains("127.0.0.1:7890"), "fixed 不应探测常用端口");
+        assert!(script.contains("[ $src = fixed ]; then export HTTPS_PROXY"));
+        let win = with_network(win(), "fixed", Some("http://10.0.0.2:3128"));
+        let script = decode_encoded_command(&build_remote_claude_command(&win, "C:/p", &[], &[], true).unwrap());
+        assert!(script.contains("$proxy = 'http://10.0.0.2:3128'"));
+        assert!(script.contains("$source = 'fixed'"));
+        assert!(!script.contains("127.0.0.1:7890"));
+        assert!(script.contains("if ($source -in 'probe', 'fixed')"));
+        assert!(script.contains("$fail = '远程主机设置里指定的代理连不上'"));
+    }
+
     #[test]
     fn linux_command_rejects_unsafe_input() {
         assert!(build_remote_claude_command(&linux(), "p\nrm", &[], &[], true).is_err());
@@ -2385,7 +2570,7 @@ mod tests {
             destination: " me@win-pc ".into(),
             port: Some(2222),
             identity_file: Some(" C:/keys/id_ed25519 ".into()),
-            platform: None,
+            ..Default::default()
         };
         let args = args_of(&ssh_command(&h));
         // BatchMode 防止卡在密码输入；目标必须是最后一个参数（之后才拼远端命令）
