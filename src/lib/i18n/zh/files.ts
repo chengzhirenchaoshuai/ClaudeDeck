@@ -71,6 +71,7 @@ export default {
   'files.saveAsFailed': '另存为失败',
   'files.refresh': '刷新',
   'files.noFiles': '未找到文件',
+  'files.treeLoadFailed': '读取文件列表失败：',
   'files.openVscode': '双击在 VS Code 中打开',
   'files.search': '搜索文件...',
   'files.revealInFinder': '在 {fileManager} 中显示',

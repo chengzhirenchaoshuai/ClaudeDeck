@@ -846,6 +846,11 @@ fn uri_tree(host_id: &str, nodes: &mut Value) {
 pub async fn scan_remote_tree(host_id: &str, remote_path: &str, depth: u32) -> Result<Value, String> {
     check_remote_file_path(remote_path)?;
     let host = find_host(host_id)?;
+    scan_tree_on(&host, remote_path, depth).await
+}
+
+async fn scan_tree_on(host: &RemoteHost, remote_path: &str, depth: u32) -> Result<Value, String> {
+    let host_id = host.id.as_str();
     let script = SCAN_TREE_SCRIPT
         .replace("__DIR__", &ps_quote(&native_path(remote_path)))
         // 与本机一致按前端要求的深度（最多 8 层）；上限 4000 时中型项目就会被截断，
@@ -853,7 +858,7 @@ pub async fn scan_remote_tree(host_id: &str, remote_path: &str, depth: u32) -> R
         .replace("__DEPTH__", &depth.min(8).to_string())
         .replace("__CAP__", "20000");
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(60)).await?;
+        run_remote(host, &powershell_command(host, &script), Duration::from_secs(60)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             err_code!("read_failed", "dir", code)
@@ -1565,7 +1570,11 @@ pub async fn read_remote_file(uri: &str, max_bytes: u64) -> Result<Vec<u8>, Stri
     let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     check_remote_file_path(&path)?;
     let host = find_host(&host_id)?;
-    let win_path = native_path(&path).replace('\'', "''");
+    read_file_on(&host, &path, max_bytes).await
+}
+
+async fn read_file_on(host: &RemoteHost, path: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let win_path = native_path(path).replace('\'', "''");
     let script = format!(
         "try {{ \
            $ErrorActionPreference = 'Stop'; \
@@ -1584,7 +1593,7 @@ pub async fn read_remote_file(uri: &str, max_bytes: u64) -> Result<Vec<u8>, Stri
         max = max_bytes,
     );
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(60)).await?;
+        run_remote(host, &powershell_command(host, &script), Duration::from_secs(60)).await?;
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let resp: Value = serde_json::from_str(text).map_err(|_| {
         if stderr.trim().is_empty() {
@@ -2746,6 +2755,27 @@ mod tests {
         assert!(validate_host(&host("h", "  -oProxyCommand=calc")).is_err());
         assert!(validate_host(&host("h", "win pc")).is_err());
         assert!(validate_host(&host("h", "   ")).is_err());
+    }
+
+    /// 实机测试：需要本机 ssh 配置里有 goldcage（Linux + pwsh），并预先建好 /tmp/cd-tree-test。
+    /// 手动运行：cargo test goldcage_files -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn goldcage_files() {
+        let host = RemoteHost {
+            id: "gc".into(),
+            destination: "goldcage".into(),
+            platform: Some("linux".into()),
+            ..Default::default()
+        };
+        let tree = scan_tree_on(&host, "tmp/cd-tree-test", 8).await.unwrap();
+        println!("{}", serde_json::to_string_pretty(&tree).unwrap());
+        let text = read_file_on(&host, "tmp/cd-tree-test/中文目录/说明.md", 1 << 20).await.unwrap();
+        println!("read: {:?}", String::from_utf8_lossy(&text));
+        println!("dir: {:?}", read_file_on(&host, "tmp/cd-tree-test/src", 1 << 20).await);
+        println!("big: {:?}", read_file_on(&host, "tmp/cd-tree-test/big.bin", 1 << 20).await);
+        println!("missing: {:?}", read_file_on(&host, "tmp/cd-tree-test/nope", 1 << 20).await);
+        println!("missing dir: {:?}", scan_tree_on(&host, "tmp/cd-tree-nope", 8).await);
     }
 
     #[test]

@@ -72,6 +72,7 @@ export default {
   'files.saveAsFailed': 'Save as failed',
   'files.refresh': 'Refresh',
   'files.noFiles': 'No files found',
+  'files.treeLoadFailed': 'Failed to read the file list:',
   'files.openVscode': 'Double-click to open in VS Code',
   'files.search': 'Search files...',
   'files.revealInFinder': 'Reveal in {fileManagerEn}',

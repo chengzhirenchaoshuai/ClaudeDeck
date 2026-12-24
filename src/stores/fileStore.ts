@@ -61,6 +61,8 @@ interface FileState {
 
   // Directory missing detection
   directoryMissing: boolean;
+  /** 文件树读取失败的原因（目录不存在除外，那种走 directoryMissing）；远程项目连不上、远端缺 pwsh 时有值 */
+  treeError: string | null;
 
   // External drag-drop state
   isDragOverTree: boolean;
@@ -104,9 +106,14 @@ interface FileState {
   clearRevealTarget: () => void;
 }
 
-/** 路径比较用的规范形式：统一正斜杠、去掉末尾斜杠、忽略大小写（只支持 Windows，本机与远端都不区分大小写） */
-function normalizeTreePath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+/**
+ * 路径比较用的规范形式：统一正斜杠、去掉末尾斜杠。本机和 Windows 远端不区分大小写；
+ * Linux 远端（ssh://<主机>/ 后面不是盘符）区分大小写，保留原样
+ */
+export function normalizeTreePath(path: string): string {
+  const p = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const linuxRemote = /^ssh:\/\/[^/]+\/(?![a-zA-Z]:(\/|$))/.test(p);
+  return linuxRemote ? p : p.toLowerCase();
 }
 
 /** 在树中查找目标节点，返回从根到目标的节点路径链（含目标本身）；找不到返回 null */
@@ -153,6 +160,7 @@ export const useFileStore = create<FileState>()((set, get) => ({
   isLoadingProjects: false,
   changedFiles: new Map(),
   directoryMissing: false,
+  treeError: null,
   isDragOverTree: false,
   expandedDirs: new Set(),
   revealTarget: null,
@@ -166,12 +174,12 @@ export const useFileStore = create<FileState>()((set, get) => ({
       rootPath: path,
       isLoading: true,
       // Clear stale tree immediately when switching directories
-      ...(isNewDir ? { tree: [], expandedDirs: new Set<string>(), revealTarget: null } : {}),
+      ...(isNewDir ? { tree: [], expandedDirs: new Set<string>(), revealTarget: null, treeError: null } : {}),
     });
     // 主目录不加载文件树（原因见 lib/home-dir.ts），只清掉上一个项目留下的树
     if (await isHomeDirectory(path)) {
       if (get().rootPath === path) {
-        set({ tree: [], isLoading: false, changedFiles: new Map(), directoryMissing: false });
+        set({ tree: [], isLoading: false, changedFiles: new Map(), directoryMissing: false, treeError: null });
       }
       return;
     }
@@ -179,12 +187,14 @@ export const useFileStore = create<FileState>()((set, get) => ({
       const tree = await bridge.readFileTree(path, 8);
       // Guard: only apply if rootPath hasn't changed during async load
       if (get().rootPath === path) {
-        set({ tree, isLoading: false, changedFiles: new Map(), directoryMissing: false });
+        set({ tree, isLoading: false, changedFiles: new Map(), directoryMissing: false, treeError: null });
       }
     } catch (err) {
       if (get().rootPath === path) {
         const missing = String(err).includes('does not exist') && (await confirmMissing(path));
-        if (get().rootPath === path) set({ isLoading: false, directoryMissing: missing });
+        if (get().rootPath === path) {
+          set({ isLoading: false, directoryMissing: missing, treeError: missing ? null : String(err) });
+        }
       }
     }
   },
@@ -207,13 +217,16 @@ export const useFileStore = create<FileState>()((set, get) => ({
       const tree = await bridge.readFileTree(dir, 8);
       // Sync rootPath if override was used and differs
       if (overridePath && overridePath !== get().rootPath) {
-        set({ tree, rootPath: overridePath });
+        set({ tree, rootPath: overridePath, treeError: null });
       } else {
-        set({ tree });
+        set({ tree, treeError: null });
       }
     } catch (err) {
-      if (String(err).includes('does not exist') && (await confirmMissing(dir)) && get().rootPath === dir) {
-        set({ directoryMissing: true, tree: [] });
+      if (String(err).includes('does not exist') && (await confirmMissing(dir))) {
+        if (get().rootPath === dir) set({ directoryMissing: true, tree: [], treeError: null });
+      } else if (get().rootPath === dir) {
+        // 刷新失败时保留已有的树，只显示原因
+        set({ treeError: String(err) });
       }
     }
   },

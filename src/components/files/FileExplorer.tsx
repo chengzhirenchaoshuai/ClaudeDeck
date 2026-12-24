@@ -11,6 +11,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { FileIcon } from '../shared/FileIcon';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
+import { RemoteErrorText } from '../settings/RemoteErrorText';
 import { showToast } from '../shared/Toast';
 import { saveFileAsWithDialog, dragOutToSystem } from '../../lib/file-transfer';
 
@@ -541,6 +542,7 @@ export function FileExplorer() {
   const tree = useFileStore((s) => s.tree);
   const isLoading = useFileStore((s) => s.isLoading);
   const rootPath = useFileStore((s) => s.rootPath);
+  const treeError = useFileStore((s) => s.treeError);
   const changedFiles = useFileStore((s) => s.changedFiles);
   const clearChangedFiles = useFileStore((s) => s.clearChangedFiles);
   const workingDirectory = useSettingsStore((s) => s.workingDirectory);
@@ -894,6 +896,13 @@ export function FileExplorer() {
           </div>
         )}
         <div className="h-full overflow-y-auto py-1">
+        {/* 读取失败（远程项目连不上、远端缺 pwsh 等）：显示原因和处理提示，已有的树照常显示 */}
+        {treeError && !isLoading && (
+          <div className="px-3 py-2">
+            <div className="text-[11px] text-text-tertiary mb-0.5">{t('files.treeLoadFailed')}</div>
+            <RemoteErrorText raw={treeError} className="text-[11px]" />
+          </div>
+        )}
         {isLoading && filteredTree.length === 0 ? (
           <div className="flex items-center justify-center py-8">
             <div className="w-5 h-5 border-2 border-accent/30
