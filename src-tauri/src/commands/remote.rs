@@ -28,6 +28,27 @@ use tokio::process::Command;
 
 pub const REMOTE_SCHEME: &str = "ssh://";
 
+/// 报错不写死中文，返回错误码 `ERR:<代码>:<参数>`，由前端按界面语言翻译（`src/lib/backend-error.ts`，
+/// 词条 `backendErr.<代码>`，参数依次替换 `{0}` `{1}`）。
+const ERR_CODE_PREFIX: &str = "ERR:";
+
+/// 生成错误码：`err_code!("read_failed", "usage", code)` → `ERR:read_failed:usage:1`。
+/// 参数只能是数字或由字母、数字、`_` `.` `-` 组成的名字（前端有 `backendErr.res.<名字>` 词条的会再翻译，
+/// 如 usage → 用量）。stderr、解析错误这类任意文字作为详情拼在后面：`format!("{}: {}", err_code!(..), e)`，原样显示。
+macro_rules! err_code {
+    ($code:literal $(, $arg:expr)* $(,)?) => {{
+        #[allow(unused_mut)]
+        let mut s = format!("{}{}", ERR_CODE_PREFIX, $code);
+        $( s.push(':'); s.push_str(&$arg.to_string()); )*
+        s
+    }};
+}
+
+/// 带详情的错误码：`ERR:<代码>...: <详情>`
+fn err_detail(code: String, detail: impl std::fmt::Display) -> String {
+    format!("{}: {}", code, detail)
+}
+
 /// 一个远程主机配置。`id` 同时作为 `ssh://<id>/...` 中的主机名。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,7 +113,7 @@ fn validate_proxy_url(url: &str) -> Result<(), String> {
     if scheme_ok && chars_ok && port_ok {
         Ok(())
     } else {
-        Err(format!("代理地址格式不对：{}（示例：http://127.0.0.1:7890、socks5://127.0.0.1:1080）", url))
+        Err(err_detail(err_code!("proxy_url_invalid"), url))
     }
 }
 
@@ -153,12 +174,12 @@ fn validate_host(host: &RemoteHost) -> Result<(), String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !id_ok {
-        return Err("名称只能包含字母、数字、-、_、.，且不超过 32 个字符".to_string());
+        return Err(err_code!("host_name_invalid"));
     }
     let dest = host.destination.trim();
     // 以 - 开头会被 ssh 当作选项（如 -oProxyCommand=...），必须拒绝
     if dest.is_empty() || dest.starts_with('-') || dest.chars().any(|c| c.is_whitespace()) {
-        return Err("连接目标不能为空、不能以 - 开头、不能包含空白字符".to_string());
+        return Err(err_code!("destination_invalid"));
     }
     Ok(())
 }
@@ -203,7 +224,7 @@ pub fn ssh_command(host: &RemoteHost) -> Command {
 /// 就算被双引号包住，cmd 的分词也不总是能完全豁免它们，保守起见直接拒绝更安全。
 fn quote_cmd_arg(arg: &str) -> Result<String, String> {
     if arg.chars().any(|c| matches!(c, '%' | '&' | '|' | '<' | '>' | '^' | '\n' | '\r' | '\0')) {
-        return Err(format!("远程会话参数含有不支持的字符: {}", arg));
+        return Err(err_detail(err_code!("bad_arg"), arg));
     }
     let mut out = String::from("\"");
     let mut backslashes = 0usize;
@@ -301,9 +322,9 @@ fn ps_proxy_detect(host: &RemoteHost) -> String {
 
 fn ps_proxy_apply(host: &RemoteHost, strict_proxy: bool) -> String {
     let fail = if host.network_mode() == NetworkMode::Fixed {
-        "'远程主机设置里指定的代理连不上'"
+        "'fixed'"
     } else {
-        "if ($proxy) { '远程主机上配置的代理连不上' } else { '远程主机上没有找到可用的代理' }"
+        "if ($proxy) { 'configured' } else { 'none' }"
     };
     REMOTE_PROXY_APPLY
         .replace("__STRICT__", if strict_proxy { "$true" } else { "$false" })
@@ -315,15 +336,12 @@ fn ps_proxy_apply(host: &RemoteHost, strict_proxy: bool) -> String {
 /// （被防火墙拦下时会话一直重试，界面没有回应）。
 ///
 /// `__STRICT__` 替换为 `$true`/`$false`：严格模式下没有可用代理就报错退出，不启动 claude。
-/// `__FAIL__` 按网络方式替换成报错开头那句（见 `ps_proxy_apply`），只放当前模式用得到的文案，省命令长度。
-/// 错误信息直接写 UTF-8 字节：没有控制台时 PowerShell 按系统代码页输出，中文会乱码。
+/// `__FAIL__` 按网络方式替换成原因（fixed / configured / none，见 `ps_proxy_apply`）。
+/// 报错只输出 ASCII 错误码 `ERR:proxy_blocked_<原因>`，前端处理 stderr 时按界面语言翻译：
+/// 没有控制台时 PowerShell 按系统代码页输出，写中文会乱码，纯 ASCII 也省命令长度。
 const REMOTE_PROXY_APPLY: &str = r#"
 if (__STRICT__ -and -not $reachable) {
-  $fail = __FAIL__
-  $b = [Text.Encoding]::UTF8.GetBytes($fail + '，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动 Clash 等代理软件，或修改该主机的网络方式。' + "`n")
-  $e = [Console]::OpenStandardError()
-  $e.Write($b, 0, $b.Length)
-  $e.Flush()
+  [Console]::Error.WriteLine('ERR:proxy_blocked_' + $(__FAIL__))
   exit 1
 }
 if ($source -in 'probe', 'fixed') {
@@ -400,13 +418,13 @@ pub async fn get_remote_net_status(host_id: String) -> Result<Value, String> {
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(45)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("检测远程主机失败（退出码 {}）", code)
+            err_code!("read_failed", "net_status", code)
         } else {
             stderr.trim().to_string()
         });
     }
     let mut status: Value = serde_json::from_str(stdout.trim().trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("解析远程主机状态失败: {}", e))?;
+        .map_err(|e| err_detail(err_code!("parse_failed", "net_status"), e))?;
     // 是否禁止直连由发起会话的本机决定，见 build_remote_claude_command 的 strict_proxy
     status["strict"] = Value::Bool(crate::proxy_strict());
     status["platform"] = Value::String(if host.is_linux() { "linux" } else { "windows" }.to_string());
@@ -441,7 +459,7 @@ pub fn build_remote_claude_command(
     strict_proxy: bool,
 ) -> Result<String, String> {
     if remote_path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     check_env_names(env)?;
     if host.is_linux() {
@@ -473,7 +491,7 @@ pub fn build_remote_claude_command(
 fn check_env_names(env: &[(&str, &str)]) -> Result<(), String> {
     for (key, _) in env {
         if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!("远程环境变量名不合法: {}", key));
+            return Err(err_detail(err_code!("bad_env_name"), key));
         }
     }
     Ok(())
@@ -503,7 +521,7 @@ if [ $src = none ]; then for u in http://127.0.0.1:7890 http://127.0.0.1:7897 ht
 
 /// Linux 远端启动 claude 前的代理处理，语义与 `REMOTE_PROXY_APPLY` 一致：严格模式下没有可用代理
 /// 就报错退出；探测到的（probe）和设置里指定的（fixed）代理注入环境变量。`__STRICT__` 替换为 1 / 0。
-const POSIX_PROXY_APPLY: &str = r#"if [ __STRICT__ = 1 ] && [ -z "$ok" ]; then if [ $src = fixed ]; then m='远程主机设置里指定的代理连不上'; elif [ -n "$p" ]; then m='远程主机上配置的代理连不上'; else m='远程主机上没有找到可用的代理'; fi; echo "$m，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动代理软件；远端由透明代理接管网络时，在远程主机设置里把网络方式改为透明代理。" >&2; exit 1; fi
+const POSIX_PROXY_APPLY: &str = r#"if [ __STRICT__ = 1 ] && [ -z "$ok" ]; then if [ $src = fixed ]; then m=fixed; elif [ -n "$p" ]; then m=configured; else m=none; fi; echo "ERR:proxy_blocked_$m" >&2; exit 1; fi
 if [ $src = probe ] || [ $src = fixed ]; then export HTTPS_PROXY="$p" HTTP_PROXY="$p"; case $p in socks*) export ALL_PROXY="$p";; esac; fi
 [ -n "$NO_PROXY" ] || export NO_PROXY='localhost,127.0.0.1,::1'
 "#;
@@ -525,7 +543,7 @@ fn build_posix_claude_command(
     strict_proxy: bool,
 ) -> Result<String, String> {
     if args.iter().any(|a| a.contains('\0')) {
-        return Err("远程会话参数含有不支持的字符".to_string());
+        return Err(err_code!("bad_arg"));
     }
     let mut script = format!("cd {} || exit 1\n", sh_quote(&native_path(remote_path)));
     for (key, value) in env {
@@ -578,10 +596,6 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// 需要前端按界面语言翻译的错误：`ERR:<代码>:<参数>`，前端 `src/lib/backend-error.ts` 识别，
-/// 词条为 `backendErr.<代码>`，参数替换 `{arg}`。
-const ERR_CODE_PREFIX: &str = "ERR:";
-
 /// 在远端执行一条命令并等待结束，返回 (stdout, stderr, 退出码)。
 pub async fn run_remote(
     host: &RemoteHost,
@@ -596,13 +610,13 @@ pub async fn run_remote(
         .kill_on_drop(true);
     let child = cmd
         .spawn()
-        .map_err(|e| format!("无法启动 ssh（请确认系统已安装 OpenSSH 客户端）: {}", e))?;
+        .map_err(|e| err_detail(err_code!("ssh_spawn"), e))?;
     // ssh 自己有 ConnectTimeout，连不上会由 ssh 报错；走到这里是连上了但远端命令没在时限内结束。
     // 返回错误码而不是中文，前端 tauri-bridge 按界面语言翻译（见 backend-error.ts）
     let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
-        .map_err(|_| format!("{}remote_timeout:{}", ERR_CODE_PREFIX, timeout.as_secs()))?
-        .map_err(|e| format!("等待 ssh 结束失败: {}", e))?;
+        .map_err(|_| err_code!("remote_timeout", timeout.as_secs()))?
+        .map_err(|e| err_detail(err_code!("ssh_wait"), e))?;
     Ok((
         String::from_utf8_lossy(&output.stdout).to_string(),
         String::from_utf8_lossy(&output.stderr).to_string(),
@@ -775,14 +789,14 @@ pub async fn read_remote_config(host_id: String) -> Result<Value, String> {
         run_remote(&host, &powershell_command(&host, READ_CONFIG_SCRIPT), Duration::from_secs(60)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端配置失败（退出码 {}）", code)
+            err_code!("read_failed", "config", code)
         } else {
             stderr.trim().to_string()
         });
     }
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let mut config: Value =
-        serde_json::from_str(text).map_err(|e| format!("解析远端配置失败: {}", e))?;
+        serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "config"), e))?;
     mask_secrets(&mut config["settings"]);
     if let Some(servers) = config["mcpServers"].as_array_mut() {
         for server in servers {
@@ -859,14 +873,14 @@ pub async fn scan_remote_tree(host_id: &str, remote_path: &str, depth: u32) -> R
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(60)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端目录失败（退出码 {}）", code)
+            err_code!("read_failed", "dir", code)
         } else {
             stderr.trim().to_string()
         });
     }
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let mut data: Value =
-        serde_json::from_str(text).map_err(|e| format!("解析远端目录失败: {}", e))?;
+        serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "dir"), e))?;
     if data["exists"].as_bool() != Some(true) {
         return Err("Directory does not exist".to_string());
     }
@@ -922,7 +936,7 @@ Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ commands = @($cmd
 /// 读取远端项目可用的自定义命令与技能原始数据（技能路径已转为 ssh:// URI）。
 pub async fn scan_remote_skill_files(host_id: &str, remote_path: &str) -> Result<Value, String> {
     if remote_path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     let host = find_host(host_id)?;
     let script = SCAN_SKILLS_SCRIPT.replace("__PROJECT__", &ps_quote(&native_path(remote_path)));
@@ -930,14 +944,14 @@ pub async fn scan_remote_skill_files(host_id: &str, remote_path: &str) -> Result
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(60)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端命令与技能失败（退出码 {}）", code)
+            err_code!("read_failed", "commands", code)
         } else {
             stderr.trim().to_string()
         });
     }
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let mut data: Value =
-        serde_json::from_str(text).map_err(|e| format!("解析远端命令与技能失败: {}", e))?;
+        serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "commands"), e))?;
     if let Some(skills) = data["skills"].as_array_mut() {
         for skill in skills {
             let path = skill["path"].as_str().unwrap_or("").to_string();
@@ -970,7 +984,7 @@ async fn read_remote_json_file(host: &RemoteHost, filename: &str, empty_literal:
         run_remote(host, &powershell_command(host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端文件 {} 失败（退出码 {}）", filename, code)
+            err_code!("read_file_failed", filename, code)
         } else {
             stderr.trim().to_string()
         });
@@ -979,7 +993,7 @@ async fn read_remote_json_file(host: &RemoteHost, filename: &str, empty_literal:
     if text.is_empty() {
         return serde_json::from_str(empty_literal).map_err(|e| e.to_string());
     }
-    serde_json::from_str(text).map_err(|e| format!("解析远端文件 {} 失败: {}", filename, e))
+    serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_file_failed", filename), e))
 }
 
 /// 读取远端会话改名文件。文件不存在时返回空对象，不算错误。
@@ -998,13 +1012,13 @@ pub async fn load_remote_custom_previews(host_id: String) -> Result<Value, Strin
 #[tauri::command]
 pub async fn merge_remote_custom_previews(host_id: String, patch: Value) -> Result<(), String> {
     let host = find_host(&host_id)?;
-    merge_remote_string_map(&host, REMOTE_NAMES_FILE, &patch, "改名").await
+    merge_remote_string_map(&host, REMOTE_NAMES_FILE, &patch, "names").await
 }
 
 /// 在远端一次 ssh 里把 `patch`（键 → 字符串，空字符串表示删除）并进 CLI 配置目录下的 JSON 对象文件。
 /// 会话改名和项目备注共用。
 async fn merge_remote_string_map(host: &RemoteHost, file: &str, patch: &Value, what: &str) -> Result<(), String> {
-    let content = serde_json::to_string(&patch).map_err(|e| format!("序列化失败: {}", e))?;
+    let content = serde_json::to_string(&patch).map_err(|e| err_detail(err_code!("serialize_failed"), e))?;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let b64 = STANDARD.encode(content.as_bytes());
     let script = format!(
@@ -1034,7 +1048,7 @@ async fn merge_remote_string_map(host: &RemoteHost, file: &str, patch: &Value, w
         run_remote(host, &powershell_command(host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("写入远端{}文件失败（退出码 {}）", what, code)
+            err_code!("write_failed", what, code)
         } else {
             stderr.trim().to_string()
         });
@@ -1053,7 +1067,7 @@ pub async fn load_remote_project_notes(host_id: String) -> Result<Value, String>
 #[tauri::command]
 pub async fn merge_remote_project_notes(host_id: String, patch: Value) -> Result<(), String> {
     let host = find_host(&host_id)?;
-    merge_remote_string_map(&host, crate::commands::sessions::PROJECT_NOTES_FILE, &patch, "项目备注").await
+    merge_remote_string_map(&host, crate::commands::sessions::PROJECT_NOTES_FILE, &patch, "notes").await
 }
 
 /// 读取远端主机自己保存的归档会话 ID 列表。文件不存在时返回空数组，不算错误。
@@ -1070,7 +1084,7 @@ pub async fn load_remote_archived_sessions(host_id: String) -> Result<Value, Str
 #[tauri::command]
 pub async fn merge_remote_archived_sessions(host_id: String, patch: Value) -> Result<(), String> {
     let host = find_host(&host_id)?;
-    let content = serde_json::to_string(&patch).map_err(|e| format!("序列化失败: {}", e))?;
+    let content = serde_json::to_string(&patch).map_err(|e| err_detail(err_code!("serialize_failed"), e))?;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let b64 = STANDARD.encode(content.as_bytes());
     let script = format!(
@@ -1082,7 +1096,7 @@ pub async fn merge_remote_archived_sessions(host_id: String, patch: Value) -> Re
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("写入远端归档文件失败（退出码 {}）", code)
+            err_code!("write_failed", "archive", code)
         } else {
             stderr.trim().to_string()
         });
@@ -1113,7 +1127,7 @@ pub async fn hide_remote_session(host_id: String, session_id: String) -> Result<
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("写入远端隐藏名单失败（退出码 {}）", code)
+            err_code!("write_failed", "hidden", code)
         } else {
             stderr.trim().to_string()
         });
@@ -1247,14 +1261,14 @@ pub async fn get_remote_usage(host_id: String) -> Result<Value, String> {
         run_remote(&host, &powershell_command(&host, USAGE_SCRIPT), Duration::from_secs(300)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端用量失败（退出码 {}）", code)
+            err_code!("read_failed", "usage", code)
         } else {
             stderr.trim().to_string()
         });
     }
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let mut result: Value =
-        serde_json::from_str(text).map_err(|e| format!("解析远端用量失败: {}", e))?;
+        serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "usage"), e))?;
     if let Some(rows) = result["rows"].as_array_mut() {
         for row in rows {
             let project = row["project"].as_str().unwrap_or("").to_string();
@@ -1294,7 +1308,7 @@ pub async fn list_remote_sessions(host_id: String) -> Result<Vec<Value>, String>
         run_remote(&host, &powershell_command(&host, LIST_SESSIONS_SCRIPT), Duration::from_secs(90)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端会话失败（退出码 {}）", code)
+            err_code!("read_failed", "sessions", code)
         } else {
             stderr.trim().to_string()
         });
@@ -1304,7 +1318,7 @@ pub async fn list_remote_sessions(host_id: String) -> Result<Vec<Value>, String>
         return Ok(vec![]);
     }
     let items: Vec<Value> =
-        serde_json::from_str(text).map_err(|e| format!("解析远端会话列表失败: {}", e))?;
+        serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "sessions"), e))?;
     let hidden = crate::load_hidden_sessions();
 
     let mut sessions: Vec<Value> = items
@@ -1410,7 +1424,7 @@ pub async fn list_remote_terminal_sessions(host_id: String) -> Result<Vec<Value>
     .await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端终端会话失败（退出码 {}）", code)
+            err_code!("read_failed", "terminal_sessions", code)
         } else {
             stderr.trim().to_string()
         });
@@ -1420,7 +1434,7 @@ pub async fn list_remote_terminal_sessions(host_id: String) -> Result<Vec<Value>
         return Ok(vec![]);
     }
     let items: Vec<Value> =
-        serde_json::from_str(text).map_err(|e| format!("解析远端终端会话失败: {}", e))?;
+        serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "terminal_sessions"), e))?;
     // 存活校验已在远端做过，这里只按入口过滤并统一字段
     Ok(items
         .iter()
@@ -1466,11 +1480,11 @@ fn parse_jsonl_bytes(bytes: &[u8]) -> Vec<Value> {
 /// 只读本地缓存镜像、不连 ssh：打开远程会话时先显示它，主机连不上也能看到上次的内容。
 /// 没有缓存时报错，由调用方改为直接经 ssh 读取。
 pub fn load_remote_session_cache(uri: &str) -> Result<Vec<Value>, String> {
-    let (_, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;
+    let (_, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     if !path.to_ascii_lowercase().ends_with(".jsonl") {
-        return Err("只能读取 .jsonl 会话文件".to_string());
+        return Err(err_code!("jsonl_only"));
     }
-    let bytes = std::fs::read(remote_cache_path(uri)?).map_err(|_| "没有本地缓存".to_string())?;
+    let bytes = std::fs::read(remote_cache_path(uri)?).map_err(|_| err_code!("no_local_cache"))?;
     Ok(parse_jsonl_bytes(&bytes))
 }
 
@@ -1484,12 +1498,12 @@ pub fn load_remote_session_cache(uri: &str) -> Result<Vec<Value>, String> {
 ///
 /// 网速差、会话大、反复打开同一会话时收益最明显。
 pub async fn load_remote_session(uri: &str) -> Result<Vec<Value>, String> {
-    let (host_id, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;
+    let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     if !path.to_ascii_lowercase().ends_with(".jsonl") {
-        return Err("只能读取 .jsonl 会话文件".to_string());
+        return Err(err_code!("jsonl_only"));
     }
     if path.chars().any(|c| matches!(c, '"' | '%' | '\n' | '\r' | '\0')) {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     let host = find_host(&host_id)?;
     let cache_path = remote_cache_path(uri)?;
@@ -1523,40 +1537,40 @@ pub async fn load_remote_session(uri: &str) -> Result<Vec<Value>, String> {
     let (stdout, stderr, code) =
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(120)).await?;
     if code != 0 {
-        return Err(format!("读取远端会话失败: {}", stderr.trim()));
+        return Err(err_detail(err_code!("read_error", "session"), stderr.trim()));
     }
     let text = stdout.trim().trim_start_matches('\u{feff}');
-    let resp: Value = serde_json::from_str(text).map_err(|e| format!("解析远端会话响应失败: {}", e))?;
+    let resp: Value = serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "session"), e))?;
     let mode = resp["mode"].as_str().unwrap_or("full");
 
     if mode != "none" {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         let compressed = STANDARD
             .decode(resp["data"].as_str().unwrap_or("").as_bytes())
-            .map_err(|e| format!("解码远端会话失败: {}", e))?;
+            .map_err(|e| err_detail(err_code!("decode_failed", "session"), e))?;
         let mut delta = Vec::new();
         std::io::Read::read_to_end(
             &mut flate2::read::GzDecoder::new(std::io::Cursor::new(compressed)),
             &mut delta,
         )
-        .map_err(|e| format!("解压远端会话失败: {}", e))?;
+        .map_err(|e| err_detail(err_code!("decompress_failed", "session"), e))?;
 
         if mode == "full" {
             std::fs::write(&cache_path, &delta)
-                .map_err(|e| format!("写入本地会话缓存失败: {}", e))?;
+                .map_err(|e| err_detail(err_code!("cache_write_failed"), e))?;
         } else {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
                 .open(&cache_path)
-                .map_err(|e| format!("写入本地会话缓存失败: {}", e))?;
+                .map_err(|e| err_detail(err_code!("cache_write_failed"), e))?;
             f.write_all(&delta)
-                .map_err(|e| format!("写入本地会话缓存失败: {}", e))?;
+                .map_err(|e| err_detail(err_code!("cache_write_failed"), e))?;
         }
     }
 
-    let bytes = std::fs::read(&cache_path).map_err(|e| format!("读取本地会话缓存失败: {}", e))?;
+    let bytes = std::fs::read(&cache_path).map_err(|e| err_detail(err_code!("cache_read_failed"), e))?;
     Ok(parse_jsonl_bytes(&bytes))
 }
 
@@ -1565,7 +1579,7 @@ pub async fn load_remote_session(uri: &str) -> Result<Vec<Value>, String> {
 /// 脚本里自己 try/catch 把错误写成 JSON：直接 throw 的话，PowerShell 在没有控制台时
 /// 会把错误序列化成 CLIXML，前端只能看到一串不可读的 "#< CLIXML"。
 pub async fn read_remote_file(uri: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let (host_id, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;
+    let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     check_remote_file_path(&path)?;
     let host = find_host(&host_id)?;
     let win_path = native_path(&path).replace('\'', "''");
@@ -1591,27 +1605,24 @@ pub async fn read_remote_file(uri: &str, max_bytes: u64) -> Result<Vec<u8>, Stri
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let resp: Value = serde_json::from_str(text).map_err(|_| {
         if stderr.trim().is_empty() {
-            format!("读取远端文件失败（退出码 {}）", code)
+            err_code!("read_failed", "file", code)
         } else {
-            format!("读取远端文件失败: {}", stderr.trim())
+            err_detail(err_code!("read_error", "file"), stderr.trim())
         }
     })?;
     if resp["ok"].as_bool() != Some(true) {
-        return Err(format!(
-            "读取远端文件失败: {}",
-            resp["error"].as_str().unwrap_or("未知错误")
-        ));
+        return Err(err_detail(err_code!("read_error", "file"), resp["error"].as_str().unwrap_or("?")));
     }
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let compressed = STANDARD
         .decode(resp["data"].as_str().unwrap_or("").as_bytes())
-        .map_err(|e| format!("解码远端文件失败: {}", e))?;
+        .map_err(|e| err_detail(err_code!("decode_failed", "file"), e))?;
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(
         &mut flate2::read::GzDecoder::new(std::io::Cursor::new(compressed)),
         &mut bytes,
     )
-    .map_err(|e| format!("解压远端文件失败: {}", e))?;
+    .map_err(|e| err_detail(err_code!("decompress_failed", "file"), e))?;
     Ok(bytes)
 }
 
@@ -1643,7 +1654,7 @@ fn check_remote_file_path(path: &str) -> Result<(), String> {
     if path.chars().any(|c| matches!(c, '\n' | '\r' | '\0'))
         || path.split(['/', '\\']).any(|seg| seg == "..")
     {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     Ok(())
 }
@@ -1651,7 +1662,7 @@ fn check_remote_file_path(path: &str) -> Result<(), String> {
 /// 用 scp 把远端文件下载到本机路径的命令（边下边写文件，可按本地文件大小算进度）。
 /// 远端路径用正斜杠，Windows OpenSSH 的 sftp 服务端可直接识别，空格、中文无需加引号。
 pub fn scp_download_command(uri: &str, local: &std::path::Path) -> Result<Command, String> {
-    let (host_id, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;
+    let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     check_remote_file_path(&path)?;
     let host = find_host(&host_id)?;
     let mut cmd = scp_command(&host);
@@ -1708,7 +1719,7 @@ async fn remote_paths_exist_batch(host: &RemoteHost, paths: &[String]) -> Result
         .filter(|f| f.len() == paths.len() && f.chars().all(|c| c == '0' || c == '1'))
         .ok_or_else(|| {
             if stderr.trim().is_empty() {
-                format!("查询远端文件是否存在失败（退出码 {}）", code)
+                err_code!("read_failed", "exists", code)
             } else {
                 stderr.trim().to_string()
             }
@@ -1718,7 +1729,7 @@ async fn remote_paths_exist_batch(host: &RemoteHost, paths: &[String]) -> Result
 
 /// 远端文件大小（字节）。是目录或不存在时报错
 pub async fn remote_file_size(uri: &str) -> Result<u64, String> {
-    let (host_id, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;
+    let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     check_remote_file_path(&path)?;
     let host = find_host(&host_id)?;
     let script = format!(
@@ -1728,17 +1739,17 @@ pub async fn remote_file_size(uri: &str) -> Result<u64, String> {
     );
     let (stdout, _, _) = run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(30)).await?;
     match stdout.trim() {
-        "DIR" => Err("这是一个目录，不是文件".to_string()),
-        s => s.parse().map_err(|_| "读取远端文件大小失败".to_string()),
+        "DIR" => Err(err_code!("is_directory")),
+        s => s.parse().map_err(|_| err_code!("file_size_failed")),
     }
 }
 
 /// 粘贴、选择的附件只有内容没有本机文件：先写到本机临时目录，上传后删除
 pub async fn save_remote_temp_file(cwd_uri: &str, file_name: &str, data: &[u8]) -> Result<String, String> {
     let dir = std::env::temp_dir().join("tokenicode").join("upload");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {}", e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| err_detail(err_code!("temp_dir_failed"), e))?;
     let local = dir.join(file_name);
-    std::fs::write(&local, data).map_err(|e| format!("写入临时文件失败: {}", e))?;
+    std::fs::write(&local, data).map_err(|e| err_detail(err_code!("temp_write_failed"), e))?;
     let result = upload_remote_temp_file(cwd_uri, file_name, &local).await;
     let _ = std::fs::remove_file(&local);
     result
@@ -1754,9 +1765,9 @@ pub async fn upload_remote_temp_file(
     file_name: &str,
     local_path: &std::path::Path,
 ) -> Result<String, String> {
-    let (host_id, path) = parse_remote_uri(cwd_uri).ok_or("无效的远程路径")?;
+    let (host_id, path) = parse_remote_uri(cwd_uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     if path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     // 去掉路径分隔符等 Windows 文件名不允许的字符，防止写到 tmp 目录之外
     let safe_name: String = file_name
@@ -1770,7 +1781,7 @@ pub async fn upload_remote_temp_file(
         })
         .collect();
     if safe_name.trim_matches(['.', ' ']).is_empty() {
-        return Err("文件名不合法".to_string());
+        return Err(err_code!("file_name_invalid"));
     }
     let host = find_host(&host_id)?;
     // 第一次上传时在远端建好目录并记下；之后直接 scp，只连一次。
@@ -1829,9 +1840,9 @@ async fn prepare_remote_tmp_dir(host: &RemoteHost, cwd_uri: &str, path: &str) ->
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let resp: Value = serde_json::from_str(text).map_err(|_| {
         if stderr.trim().is_empty() {
-            format!("上传附件到远端失败（退出码 {}）", code)
+            err_code!("upload_failed", code)
         } else {
-            format!("上传附件到远端失败: {}", stderr.trim())
+            err_detail(err_code!("upload_error"), stderr.trim())
         }
     })?;
     match resp["path"].as_str() {
@@ -1839,10 +1850,7 @@ async fn prepare_remote_tmp_dir(host: &RemoteHost, cwd_uri: &str, path: &str) ->
             remote_tmp_dirs().lock().unwrap().insert(cwd_uri.to_string(), dir.to_string());
             Ok(dir.to_string())
         }
-        _ => Err(format!(
-            "上传附件到远端失败: {}",
-            resp["error"].as_str().unwrap_or("未知错误")
-        )),
+        _ => Err(err_detail(err_code!("upload_error"), resp["error"].as_str().unwrap_or("?"))),
     }
 }
 
@@ -1860,16 +1868,16 @@ async fn scp_upload(host: &RemoteHost, local_path: &std::path::Path, remote_path
             .output(),
     )
     .await
-    .map_err(|_| format!("{}upload_timeout:{}", ERR_CODE_PREFIX, UPLOAD_TIMEOUT.as_secs()))?
-    .map_err(|e| format!("无法启动 scp（请确认系统已安装 OpenSSH 客户端）: {}", e))?;
+    .map_err(|_| err_code!("upload_timeout", UPLOAD_TIMEOUT.as_secs()))?
+    .map_err(|e| err_detail(err_code!("scp_spawn"), e))?;
     if output.status.success() {
         return Ok(());
     }
     let err = String::from_utf8_lossy(&output.stderr);
     Err(if err.trim().is_empty() {
-        format!("上传附件到远端失败（scp 退出码 {}）", output.status.code().unwrap_or(-1))
+        err_code!("upload_failed", output.status.code().unwrap_or(-1))
     } else {
-        format!("上传附件到远端失败: {}", err.trim())
+        err_detail(err_code!("upload_error"), err.trim())
     })
 }
 
@@ -1943,7 +1951,7 @@ Out-AsciiJson (ConvertTo-Json -InputObject $r -Compress)
 /// 在远端项目目录下采集 Git / gh 原始信息（结构见 `GIT_PROBE_SCRIPT`），由 git.rs 统一解析。
 pub async fn probe_remote_git(host_id: &str, remote_path: &str) -> Result<Value, String> {
     if remote_path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     let host = find_host(host_id)?;
     let script = GIT_PROBE_SCRIPT.replace("__DIR__", &ps_quote(&native_path(remote_path)));
@@ -1951,13 +1959,13 @@ pub async fn probe_remote_git(host_id: &str, remote_path: &str) -> Result<Value,
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(45)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("读取远端 Git 信息失败（退出码 {}）", code)
+            err_code!("read_failed", "git", code)
         } else {
             stderr.trim().to_string()
         });
     }
     let text = stdout.trim().trim_start_matches('\u{feff}');
-    serde_json::from_str(text).map_err(|e| format!("解析远端 Git 信息失败: {}", e))
+    serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "git"), e))
 }
 
 pub async fn rewind_remote_files(
@@ -1984,7 +1992,7 @@ pub async fn rewind_remote_files(
     if code == 0 {
         Ok(stdout)
     } else if stderr.trim().is_empty() {
-        Err(format!("rewind_files failed: 远端退出码 {}", code))
+        Err(format!("rewind_files failed: {}", err_code!("remote_exit", code)))
     } else {
         Err(format!("rewind_files failed: {}", stderr.trim()))
     }
@@ -1992,12 +2000,12 @@ pub async fn rewind_remote_files(
 
 /// 删除远端会话：只允许删除 CLI projects 目录内的 .jsonl 文件，和本机 delete_session 的白名单逻辑一致。
 pub async fn delete_remote_session(uri: &str) -> Result<(), String> {
-    let (host_id, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;
+    let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     if !path.to_ascii_lowercase().ends_with(".jsonl") {
-        return Err("只能删除 .jsonl 会话文件".to_string());
+        return Err(err_code!("jsonl_delete_only"));
     }
     if path.chars().any(|c| matches!(c, '"' | '%' | '\n' | '\r' | '\0')) {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     let host = find_host(&host_id)?;
     let native = native_path(&path).replace('\'', "''");
@@ -2017,7 +2025,7 @@ pub async fn delete_remote_session(uri: &str) -> Result<(), String> {
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(30)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
-            format!("删除远端会话失败（退出码 {}）", code)
+            err_code!("delete_session_failed", code)
         } else {
             stderr.trim().to_string()
         });
@@ -2042,13 +2050,13 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
     validate_host(&host)?;
     if let Some(p) = host.platform.as_deref() {
         if p != "windows" && p != "linux" {
-            return Err(format!("未知的远端平台: {}", p));
+            return Err(err_detail(err_code!("unknown_platform"), p));
         }
     }
     match host.network.as_deref() {
         None | Some("auto") | Some("transparent") => {}
         Some("fixed") => validate_proxy_url(host.fixed_proxy())?,
-        Some(other) => return Err(format!("未知的网络方式: {}", other)),
+        Some(other) => return Err(err_detail(err_code!("unknown_network"), other)),
     }
     host.proxy_url = host.proxy_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     let mut hosts = load_hosts()?;
@@ -2243,11 +2251,7 @@ fn vscode_remote_uri(host: &RemoteHost, remote_path: &str) -> Result<String, Str
     let custom_port = host.port.is_some_and(|p| p != 22);
     let custom_identity = host.identity_file.as_deref().is_some_and(|f| !f.trim().is_empty());
     if custom_port || custom_identity {
-        return Err(
-            "该主机配置了自定义端口或私钥，VS Code Remote-SSH 无法直接使用。\
-             请在 ~/.ssh/config 中为它写一个 Host 别名（含 Port / IdentityFile），并把连接目标改成该别名"
-                .to_string(),
-        );
+        return Err(err_code!("vscode_custom_ssh"));
     }
     let dest = host.destination.trim();
     // 目标只允许 ssh 主机名常见字符，防止拼进 URI / 命令行后改变含义
@@ -2255,7 +2259,7 @@ fn vscode_remote_uri(host: &RemoteHost, remote_path: &str) -> Result<String, Str
         || dest.starts_with('-')
         || !dest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
     {
-        return Err(format!("连接目标 {} 含有 VS Code 不支持的字符", dest));
+        return Err(err_detail(err_code!("vscode_bad_dest"), dest));
     }
     Ok(format!("vscode-remote://ssh-remote+{}{}", dest, vscode_remote_path(remote_path)))
 }
@@ -2264,7 +2268,7 @@ fn vscode_remote_uri(host: &RemoteHost, remote_path: &str) -> Result<String, Str
 #[tauri::command]
 pub async fn open_remote_in_vscode(uri: String) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let (host_id, remote_path) = parse_remote_uri(&uri).ok_or("不是远程路径")?;
+    let (host_id, remote_path) = parse_remote_uri(&uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     let host = find_host(&host_id)?;
     let folder_uri = vscode_remote_uri(&host, &remote_path)?;
     // code 实际是 code.cmd，必须经 cmd /C 启动；--folder-uri 要放在最后（Windows 上放前面会静默失败）
@@ -2272,7 +2276,7 @@ pub async fn open_remote_in_vscode(uri: String) -> Result<(), String> {
         .args(["/C", "code", "--folder-uri", &folder_uri])
         .creation_flags(0x08000000)
         .spawn()
-        .map_err(|e| format!("无法启动 VS Code: {}", e))?;
+        .map_err(|e| err_detail(err_code!("vscode_spawn"), e))?;
     Ok(())
 }
 
@@ -2281,7 +2285,7 @@ pub async fn open_remote_in_vscode(uri: String) -> Result<(), String> {
 fn remote_terminal_args(host: &RemoteHost, remote_path: &str) -> Result<Vec<String>, String> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     if remote_path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
-        return Err("远程路径含有不支持的字符".to_string());
+        return Err(err_code!("bad_path"));
     }
     let mut args = vec!["-t".to_string()];
     if let Some(port) = host.port {
@@ -2310,7 +2314,7 @@ fn remote_terminal_args(host: &RemoteHost, remote_path: &str) -> Result<Vec<Stri
 #[tauri::command]
 pub async fn open_remote_terminal(uri: String) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let (host_id, remote_path) = parse_remote_uri(&uri).ok_or("不是远程路径")?;
+    let (host_id, remote_path) = parse_remote_uri(&uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     let host = find_host(&host_id)?;
     validate_host(&host)?;
     let args = remote_terminal_args(&host, &remote_path)?;
@@ -2324,7 +2328,7 @@ pub async fn open_remote_terminal(uri: String) -> Result<(), String> {
             .args(&args)
             .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
             .spawn()
-            .map_err(|e| format!("无法启动 ssh（请确认系统已安装 OpenSSH 客户端）: {}", e))?;
+            .map_err(|e| err_detail(err_code!("ssh_spawn"), e))?;
     }
     Ok(())
 }
@@ -2553,7 +2557,7 @@ mod tests {
         assert!(script.contains("$source = 'fixed'"));
         assert!(!script.contains("127.0.0.1:7890"));
         assert!(script.contains("if ($source -in 'probe', 'fixed')"));
-        assert!(script.contains("$fail = '远程主机设置里指定的代理连不上'"));
+        assert!(script.contains("'ERR:proxy_blocked_' + $('fixed')"));
     }
 
     #[test]
@@ -2753,12 +2757,12 @@ mod tests {
     async fn tree_and_file_reads_reject_traversal_before_connecting() {
         // 校验在查主机之前：主机不存在也应先报路径错误，而不是“主机未找到”
         let tree = scan_remote_tree("no-such-host", "C:\\p\\..\\..\\Windows", 2).await.unwrap_err();
-        assert!(tree.contains("不支持"), "{}", tree);
+        assert!(tree.contains("bad_path"), "{}", tree);
         let file = read_remote_file("ssh://no-such-host/C:/p/../secret.txt", 1024).await.unwrap_err();
-        assert!(file.contains("不支持"), "{}", file);
+        assert!(file.contains("bad_path"), "{}", file);
         // 合法路径通过校验，走到查主机这一步
         let ok_path = read_remote_file("ssh://no-such-host/C:/p/a..b.txt", 1024).await.unwrap_err();
-        assert!(!ok_path.contains("不支持"), "{}", ok_path);
+        assert!(!ok_path.contains("bad_path"), "{}", ok_path);
     }
 
     #[tokio::test]
@@ -2771,10 +2775,10 @@ mod tests {
     #[tokio::test]
     async fn delete_remote_session_validates_before_connecting() {
         let err = |r: Result<(), String>| r.unwrap_err();
-        assert!(err(delete_remote_session("C:/local.jsonl").await).contains("无效"));
-        assert!(err(delete_remote_session("ssh://h/C:/Users/me/.claude/settings.json").await).contains(".jsonl"));
+        assert!(err(delete_remote_session("C:/local.jsonl").await).contains("invalid_remote_uri"));
+        assert!(err(delete_remote_session("ssh://h/C:/Users/me/.claude/settings.json").await).contains("jsonl_delete_only"));
         for bad in ["ssh://h/C:/a\"b.jsonl", "ssh://h/C:/%TEMP%.jsonl", "ssh://h/C:/a\nb.jsonl"] {
-            assert!(err(delete_remote_session(bad).await).contains("不支持"), "应拒绝 {:?}", bad);
+            assert!(err(delete_remote_session(bad).await).contains("bad_path"), "应拒绝 {:?}", bad);
         }
     }
 }

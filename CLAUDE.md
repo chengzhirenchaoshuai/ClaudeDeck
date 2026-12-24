@@ -25,7 +25,7 @@ scripts/bump-version.sh <版本号>    # 同步三处版本号
 - **远程主机**：项目路径 `ssh://<主机别名>/<远端路径>`，经系统 ssh 在远端运行，不注入本机服务商配置。URI 里的路径不带开头的 `/`：以盘符开头（`C:/...`）是 Windows 路径，否则是 Linux 绝对路径（转回远端路径时补 `/`）。主机配置的 `platform` 区分远端平台：Windows 一律经 `powershell -EncodedCommand`；Linux 启动会话用 sh（`cd ... && exec claude ...`），会话列表等辅助脚本用 `pwsh`（PowerShell 7）。每台主机还有「网络方式」（`auto` 探测注入代理 / `transparent` 不注入任何代理变量 / `fixed` 手动地址）。设计与验收见 `docs/远程Linux主机适配建议.md`。
 - **窗口**：主窗口 `create: false`，新窗口也必须在后端用 `data_directory` 创建（数据目录见 `app_paths.rs`）。
 - **Windows**：`.cmd`/`.bat` 经 `cmd /C` 启动，子进程加 CREATE_NO_WINDOW。
-- 用户文案全部走 `src/lib/i18n`（zh/en，默认 zh）：词条按 key 前缀分在 `zh/<领域>.ts`，`en/` 下同名文件逐条对应（`satisfies` 约束，缺漏编译报错）；新前缀要在两边同一领域文件里加。后端要给用户看的错误可返回错误码 `ERR:<代码>:<参数>`，`tauri-bridge` 的 invoke 按 `backendErr.<代码>` 翻译（`src/lib/backend-error.ts`）。素材放 `assets/`。
+- 用户文案全部走 `src/lib/i18n`（zh/en，默认 zh）：词条按 key 前缀分在 `zh/<领域>.ts`，`en/` 下同名文件逐条对应（`satisfies` 约束，缺漏编译报错）；新前缀要在两边同一领域文件里加。后端给用户看的报错不写死中文：`remote.rs` 用 `err_code!` 生成 `ERR:<代码>:<参数>`，`tauri-bridge` 的 invoke 和对话里的 stderr 按 `backendErr.<代码>` 翻译（`src/lib/backend-error.ts`），新错误码要在 `zh/en/common.ts` 加词条（`backend-error-coverage.test.ts` 会检查）。素材放 `assets/`。
 - 残留的 `tokenicode` 命名（事件名、`tokenicode_session_names.json`、`.tokenicode/tmp`）用于兼容用户数据，不要改名。
 - **CSS 前缀**：`backdrop-filter` 等只写标准写法，不要手写 `-webkit-` 版本。两条都写时 Lightning CSS 只保留 `-webkit-` 那条，而 WebView2 不认它，正式版里效果会整个失效（毛玻璃踩过）。
 - **换行符一律 LF**（`.bat/.cmd/.ps1` 除外）。Python 改文件用 `read_bytes()/write_bytes()` 或 `open(..., newline="")`；改完用 `git ls-files --eol | grep w/crlf` 自查。

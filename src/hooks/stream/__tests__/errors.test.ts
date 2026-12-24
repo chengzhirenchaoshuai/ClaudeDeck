@@ -15,6 +15,12 @@ describe('formatErrorForUser', () => {
     expect(out.startsWith(t('remote.err.claudeMissing'))).toBe(false);
   });
 
+  it('远端启动脚本输出的错误码：提示和详情都换成译文', () => {
+    const out = formatErrorForUser('CLI error: ERR:proxy_blocked_none', true);
+    expect(out.startsWith(t('backendErr.proxy_blocked_none'))).toBe(true);
+    expect(out).not.toContain('ERR:');
+  });
+
   it('远程会话里认不出远端原因时退回通用分类', () => {
     const out = formatErrorForUser('CLI error: 429 Too Many Requests', true);
     expect(out.startsWith(t('error.rateLimit'))).toBe(true);
