@@ -23,9 +23,16 @@ fn reject_remote_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 只能在本机操作的路径：落在映射目录里的 `ssh://` 路径换成本机路径，其余远程路径报错
+fn local_only(path: String) -> Result<String, String> {
+    let path = mapped_or_original(path);
+    reject_remote_path(&path)?;
+    Ok(path)
+}
+
 #[tauri::command]
 pub(crate) async fn open_in_vscode(path: String) -> Result<(), String> {
-    reject_remote_path(&path)?;
+    let path = local_only(path)?;
     // code 实际是 code.cmd，Command::new("code") 只会找 code.exe，必须经 cmd /C 启动
     let mut cmd = Command::new("cmd");
     cmd.args(["/C", "code", &path]);
@@ -37,7 +44,7 @@ pub(crate) async fn open_in_vscode(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) async fn reveal_in_finder(path: String) -> Result<(), String> {
-    reject_remote_path(&path)?;
+    let path = local_only(path)?;
     // explorer 不认正斜杠，路径里混了 / 会退回到“此电脑”
     let path = path.replace('/', "\\");
     let mut cmd = Command::new("explorer");
@@ -52,7 +59,7 @@ pub(crate) async fn reveal_in_finder(path: String) -> Result<(), String> {
 /// 消息里的目录路径：是目录就在资源管理器中打开；其实是文件时在所在目录中选中它
 #[tauri::command]
 pub(crate) async fn open_directory(path: String) -> Result<(), String> {
-    reject_remote_path(&path)?;
+    let path = local_only(path)?;
     // explorer 不认正斜杠
     let path = path.replace('/', "\\");
     let target = std::path::Path::new(&path);
@@ -72,7 +79,7 @@ pub(crate) async fn open_directory(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) async fn open_with_default_app(path: String) -> Result<(), String> {
-    reject_remote_path(&path)?;
+    let path = local_only(path)?;
     Command::new("cmd")
         .args(["/C", "start", "", &path])
         .creation_flags(0x08000000)
@@ -124,6 +131,16 @@ pub(crate) struct FileNode {
 #[tauri::command]
 pub(crate) async fn read_file_tree(path: String, depth: Option<u32>) -> Result<Vec<FileNode>, String> {
     let max_depth = depth.unwrap_or(5);
+    // 远程项目落在映射目录里：直接读本机，节点路径换回 ssh:// URI
+    if let Some((host, local)) = commands::remote_mount::local_for_uri(&path) {
+        if !local.is_dir() {
+            return Err("Directory does not exist".to_string());
+        }
+        let mut budget = MAX_TREE_ENTRIES;
+        let mut nodes = read_dir_recursive(&local, 0, max_depth, &mut budget);
+        commands::remote_mount::remap_tree_paths(&mut nodes, &host);
+        return Ok(nodes);
+    }
     // 远程项目：经 ssh 一次读回整棵树
     if let Some((host_id, remote_path)) = commands::remote::parse_remote_uri(&path) {
         let data = commands::remote::scan_remote_tree(&host_id, &remote_path, max_depth).await?;
@@ -138,7 +155,7 @@ pub(crate) async fn read_file_tree(path: String, depth: Option<u32>) -> Result<V
 }
 
 /// 文件树最多返回的条目数。超大目录（例如误选了盘符根目录）全量遍历要几十秒、
-/// 传给前端的数据有几十 MB，达到上限后不再读取，没读到的目录显示为空
+/// 传给前端的数据有几十 MB，达到上限后不再往下读，顶两层没读到的目录显示为空
 const MAX_TREE_ENTRIES: usize = 20_000;
 
 /// 远端读回来的节点转成 FileNode，同一层内目录在前、名称小写比较，与本机 read_dir_recursive 的顺序一致
@@ -213,12 +230,15 @@ pub(crate) fn read_dir_recursive(
             continue;
         }
 
-        if *budget == 0 {
+        // 额度用完后，顶层和第二层的条目照常列出（不然排在后面的目录整个看不到，
+        // 例如项目目录下有好几个大仓库），只是目录不再往下读、显示为空；更深的层直接停止
+        let exhausted = *budget == 0;
+        if exhausted && current_depth > 1 {
             break;
         }
-        *budget -= 1;
+        *budget = budget.saturating_sub(1);
 
-        let children = if is_dir && current_depth < max_depth {
+        let children = if is_dir && current_depth < max_depth && !exhausted {
             Some(read_dir_recursive(&path, current_depth + 1, max_depth, budget))
         } else if is_dir {
             Some(vec![]) // Placeholder for unexpanded dirs
@@ -234,6 +254,14 @@ pub(crate) fn read_dir_recursive(
         });
     }
     nodes
+}
+
+/// `ssh://` 路径落在主机的映射目录里时换成本机路径，否则原样返回
+pub(crate) fn mapped_or_original(path: String) -> String {
+    match commands::remote_mount::local_for_uri(&path) {
+        Some((_, local)) => local.to_string_lossy().into_owned(),
+        None => path,
+    }
 }
 
 /// Reject obviously malicious paths: empty, containing a NUL byte, or using
@@ -257,6 +285,8 @@ pub(crate) fn reject_unsafe_path(path: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) async fn read_file_content(path: String) -> Result<String, String> {
+    // 落在映射目录里的远程文件：读本机
+    let path = mapped_or_original(path);
     // 远程会话里点开的文件：经 ssh 从远端读取
     if path.starts_with(commands::remote::REMOTE_SCHEME) {
         let bytes = commands::remote::read_remote_file(&path, 1_048_576).await?;
@@ -291,6 +321,11 @@ pub(crate) async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>, String>
     // 主机 id → [(原下标, 远端路径)]
     let mut remote: HashMap<String, Vec<(usize, String)>> = HashMap::new();
     for (i, p) in paths.iter().enumerate() {
+        // 落在映射目录里的远程路径：查本机
+        if let Some((_, local)) = commands::remote_mount::local_for_uri(p) {
+            result[i] = local.exists();
+            continue;
+        }
         match commands::remote::parse_remote_uri(p) {
             Some((host, path)) => remote.entry(host).or_default().push((i, path)),
             None if p.starts_with(commands::remote::REMOTE_SCHEME) => {}
@@ -316,6 +351,7 @@ pub(crate) async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>, String>
 /// Limit: 50MB to prevent memory issues.
 #[tauri::command]
 pub(crate) async fn read_file_base64(path: String) -> Result<String, String> {
+    let path = mapped_or_original(path);
     reject_unsafe_path(&path)?;
     use base64::Engine as _;
 
@@ -360,6 +396,7 @@ pub(crate) async fn read_file_base64(path: String) -> Result<String, String> {
 
 #[tauri::command]
 pub(crate) async fn write_file_content(path: String, content: String) -> Result<(), String> {
+    let path = local_only(path)?;
     reject_unsafe_path(&path)?;
     std::fs::write(&path, &content).map_err(|e| format!("Cannot write file: {}", e))
 }
@@ -377,6 +414,8 @@ pub(crate) async fn write_file_base64(path: String, data: String) -> Result<(), 
 
 #[tauri::command]
 pub(crate) async fn copy_file(src: String, dest: String) -> Result<(), String> {
+    let src = local_only(src)?;
+    let dest = local_only(dest)?;
     reject_unsafe_path(&src)?;
     reject_unsafe_path(&dest)?;
     std::fs::copy(&src, &dest)
@@ -390,7 +429,7 @@ pub(crate) async fn copy_file(src: String, dest: String) -> Result<(), String> {
 pub(crate) async fn save_file_as(src: String, dest: String) -> Result<(), String> {
     reject_unsafe_path(&dest)?;
     reject_remote_path(&dest)?;
-    reject_remote_path(&src)?;
+    let src = local_only(src)?;
     reject_unsafe_path(&src)?;
     std::fs::copy(&src, &dest)
         .map(|_| ())
@@ -399,6 +438,8 @@ pub(crate) async fn save_file_as(src: String, dest: String) -> Result<(), String
 
 #[tauri::command]
 pub(crate) async fn rename_file(src: String, dest: String) -> Result<(), String> {
+    let src = local_only(src)?;
+    let dest = local_only(dest)?;
     reject_unsafe_path(&src)?;
     reject_unsafe_path(&dest)?;
     std::fs::rename(&src, &dest).map_err(|e| format!("Cannot rename file: {}", e))
@@ -406,6 +447,7 @@ pub(crate) async fn rename_file(src: String, dest: String) -> Result<(), String>
 
 #[tauri::command]
 pub(crate) async fn delete_file(path: String) -> Result<(), String> {
+    let path = local_only(path)?;
     reject_unsafe_path(&path)?;
     // Move to system trash/recycle bin (recoverable) instead of permanent delete
     trash::delete(&path).map_err(|e| format!("Cannot move to trash: {}", e))
@@ -413,6 +455,7 @@ pub(crate) async fn delete_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) async fn create_directory(path: String) -> Result<(), String> {
+    let path = local_only(path)?;
     reject_unsafe_path(&path)?;
     std::fs::create_dir_all(&path).map_err(|e| format!("Cannot create directory: {}", e))
 }
@@ -703,5 +746,27 @@ mod tests {
         assert!(nodes[2].children.is_none());
         let inner: Vec<&str> = nodes[1].children.as_ref().unwrap().iter().map(|n| n.name.as_str()).collect();
         assert_eq!(inner, ["A.rs", "z.rs"]);
+    }
+
+    /// 条目额度用完后，顶层排在后面的目录仍然列出（显示为空），不会整个消失
+    #[test]
+    fn tree_budget_keeps_later_top_level_dirs() {
+        let root = std::env::temp_dir().join(format!("claudedeck_tree_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for repo in ["a", "b", "c"] {
+            for i in 0..5 {
+                let dir = root.join(repo).join(format!("d{i}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("f.txt"), "").unwrap();
+            }
+        }
+        // a 自身 1 条 + 5 个子目录各 2 条 = 11 条，额度 8 在 a 里就用完了
+        let mut budget = 8;
+        let nodes = read_dir_recursive(&root, 0, 5, &mut budget);
+        let _ = std::fs::remove_dir_all(&root);
+        let names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(nodes[2].children.as_ref().unwrap().is_empty());
+        assert_eq!(budget, 0);
     }
 }

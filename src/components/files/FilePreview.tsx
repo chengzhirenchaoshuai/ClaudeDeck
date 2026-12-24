@@ -25,6 +25,7 @@ import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile';
 import { useFileStore } from '../../stores/fileStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { bridge, isRemotePath } from '../../lib/tauri-bridge';
+import { isMountedRemotePath } from '../../lib/remote';
 import type { SkillTranslationConfig } from '../../lib/tauri-bridge';
 import { MarkdownRenderer } from '../shared/MarkdownRenderer';
 import { FileIcon } from '../shared/FileIcon';
@@ -315,8 +316,9 @@ export function FilePreview() {
     return [];
   }, [hasPreview, isMarkdown, isUnsupported, isImage, isPdf, isVideo, isAudio, t]);
 
-  // 远程文件只读：不能编辑保存，也不能交给本机程序打开（路径在远端）
-  const isRemoteFile = isRemotePath(selectedFile);
+  // 远程文件只读：不能编辑保存，也不能交给本机程序打开（路径在远端）。
+  // 落在目录映射里的远程文件由本机直接读写，按本机文件处理（后端把路径换成本机路径）
+  const isRemoteFile = isRemotePath(selectedFile) && !isMountedRemotePath(selectedFile);
   const visibleModeTabs = isRemoteFile ? modeTabs.filter((tab) => tab.id !== 'edit') : modeTabs;
 
   if (!selectedFile) return null;

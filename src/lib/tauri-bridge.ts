@@ -121,6 +121,14 @@ export interface RemoteHost {
   /** 不传时后端保留原值（连同 proxyUrl） */
   network?: RemoteNetwork | null;
   proxyUrl?: string | null;
+  /** 目录映射：本机目录挂进了远端（如容器的 bind mount）。不传时后端保留原值 */
+  mounts?: PathMount[] | null;
+}
+
+/** 一条目录映射：本机目录 ↔ 远端看到的目录（都用正斜杠） */
+export interface PathMount {
+  local: string;
+  remote: string;
 }
 
 /** ssh -G 解析出的实际连接参数 */

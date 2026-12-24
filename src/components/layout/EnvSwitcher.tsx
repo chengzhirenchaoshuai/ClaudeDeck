@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { LOCAL_ENV, remoteUri, switchEnv } from '../../lib/remote';
+import { localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 
 /** 侧栏顶部的环境切换：本地 / 各远程主机。没有配置远程主机时不显示 */
 export function EnvSwitcher() {
@@ -87,14 +89,33 @@ export function EnvSwitcher() {
 export function RemotePathInput({ hostId, onOpen }: { hostId: string; onOpen: (uri: string) => void }) {
   const t = useT();
   const [value, setValue] = useState('');
-  const linux = useSessionStore((s) => s.remoteHosts.find((h) => h.id === hostId)?.platform === 'linux');
+  const [error, setError] = useState('');
+  const host = useSessionStore((s) => s.remoteHosts.find((h) => h.id === hostId));
+  const linux = host?.platform === 'linux';
+  const mounts = (host?.mounts ?? []).filter((m) => m.local && m.remote);
   const submit = () => {
     const uri = remoteUri(hostId, value);
     if (!uri) return;
     onOpen(uri);
     setValue('');
   };
+  // 主机配了目录映射时，可以直接选本机文件夹，换算成远端看到的路径
+  const pickLocal = async () => {
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+      title: t('remote.mounts.pickFolder'),
+      defaultPath: mounts[0]?.local,
+    }).catch(() => null);
+    if (typeof selected !== 'string') return;
+    const remote = localToRemote(mounts, selected);
+    if (!remote) { setError(t('remote.mounts.outside')); return; }
+    setError('');
+    const uri = remoteUri(hostId, remote);
+    if (uri) onOpen(uri);
+  };
   return (
+    <div className="w-full">
     <div className="flex items-center gap-2 w-full">
       <input
         value={value}
@@ -112,6 +133,21 @@ export function RemotePathInput({ hostId, onOpen }: { hostId: string; onOpen: (u
       >
         {t('env.open')}
       </button>
+      {mounts.length > 0 && (
+        <button
+          onClick={pickLocal}
+          title={t('remote.mounts.pickFolder')}
+          className="px-2 py-1.5 rounded border border-border-subtle text-xs text-text-muted
+            hover:bg-bg-secondary hover:text-text-primary transition-smooth"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+            strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 4.5A1.5 1.5 0 013.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5z" />
+          </svg>
+        </button>
+      )}
+    </div>
+    {error && <div className="mt-1 text-[11px] text-red-500">{error}</div>}
     </div>
   );
 }

@@ -12,7 +12,7 @@ Claude Code CLI 的桌面图形界面（个人自用版）。
 - **回溯**：利用 CLI 检查点回退到任意轮次，可只恢复对话、只恢复代码或全部恢复
 - **API 服务商**：多服务商配置，内置 Anthropic、DeepSeek、智谱 GLM、Kimi、MiniMax、通义千问、OpenRouter、小米 MiMo 等预设，支持导入导出
 - **本地模型**：对接 Ollama，可列出和拉取本地模型
-- **远程主机**：通过系统 ssh 在远程 Windows 主机上运行 claude，侧栏一键切换本地/远程
+- **远程主机**：通过系统 ssh 在远程 Windows / Linux 主机（含 Docker 容器）上运行 claude，侧栏一键切换本地/远程；本机目录挂进了远端时可登记「目录映射」，映射目录里的文件由本机直接读写，侧栏也能直接选本机文件夹
 - **文件**：文件树浏览、变更标记、CodeMirror 编辑器、HTML/网页预览
 - **扩展**：斜杠命令、命令面板（`Ctrl+K`）、Skills 管理与翻译、MCP 服务、插件管理
 - **用量**：用量统计、5 小时 / 7 天限额显示、上下文占用与自动压缩阈值
@@ -80,7 +80,7 @@ gh release create v1.1.1 --verify-tag --title "ClaudeDeck v1.1.1" --notes "..." 
 | 服务商/API | `providerStore.ts`、`api-provider.ts`、`test_provider_connection` |
 | 找不到 CLI | `SetupWizard.tsx`、`CliTab.tsx`、`cli_resolver.rs` |
 | 回溯 | `useRewind.ts`、`turns.ts`、`rewind-point.ts`、`RewindPanel.tsx` |
-| 远程 | `remote.rs`、`src/lib/remote.ts`、`RemoteTab.tsx`、`EnvSwitcher.tsx` |
+| 远程 | `remote.rs`、`src/lib/remote.ts`、`RemoteTab.tsx`、`EnvSwitcher.tsx`；目录映射见 `remote_mount.rs`、`src/lib/remote-mount.ts`、`MountsEditor.tsx` |
 | 用量 | `usageStore.ts`、`rateLimitsStore.ts`、`src/lib/usage.ts` |
 
 ### 图标

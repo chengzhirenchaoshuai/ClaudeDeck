@@ -4,7 +4,7 @@ import { FileNode } from '../../lib/tauri-bridge';
 import { useFileStore, FileChangeKind } from '../../stores/fileStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { bridge, isRemotePath } from '../../lib/tauri-bridge';
-import { remoteNativePath } from '../../lib/remote';
+import { isMountedRemotePath, remoteNativePath } from '../../lib/remote';
 import { useT } from '../../lib/i18n';
 import { startTreeDrag, moveTreeDrag, endTreeDrag, handOffTreeDrag } from '../../lib/drag-state';
 import { useChatStore } from '../../stores/chatStore';
@@ -51,6 +51,8 @@ interface ContextMenuCallbacks {
   clipboardPath: string | null;
   /** 远程项目的文件树是只读的：菜单里只保留对远端也有意义的项 */
   remote: boolean;
+  /** 落在目录映射里的远程项目：本机能直接读写，菜单项全部可用 */
+  mounted: boolean;
 }
 
 type MenuItem = { label: string; icon: React.ReactNode; action: () => void; danger?: boolean; remoteOk?: boolean; remoteOnly?: boolean } | 'separator';
@@ -200,6 +202,8 @@ function ContextMenu({ menu, onClose, callbacks }: {
     >
       {(callbacks.remote
         ? items.filter((item) => item !== 'separator' && item.remoteOk)
+        // 映射目录：本机操作（后端换成本机路径）和远端 VS Code / 终端都能用
+        : callbacks.mounted ? items
         : items.filter((item) => item === 'separator' || !item.remoteOnly)
       ).map((item, i) =>
         item === 'separator' ? (
@@ -546,8 +550,17 @@ export function FileExplorer() {
   const changedFiles = useFileStore((s) => s.changedFiles);
   const clearChangedFiles = useFileStore((s) => s.clearChangedFiles);
   const workingDirectory = useSettingsStore((s) => s.workingDirectory);
-  // 远程项目的文件树只读（没有新建 / 重命名 / 删除 / 拖动），也没有文件监听
+  // 远程项目的文件树只读（没有新建 / 重命名 / 删除 / 拖动），也没有文件监听；
+  // 落在目录映射里的远程项目由本机直接读写，放开新建 / 重命名 / 删除
   const isRemote = isRemotePath(workingDirectory);
+  const remoteHosts = useSessionStore((s) => s.remoteHosts);
+  const isMounted = useMemo(
+    () => isRemote && isMountedRemotePath(workingDirectory),
+    // remoteHosts 变了（改过映射）要重新判断
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isRemote, workingDirectory, remoteHosts],
+  );
+  const readOnly = isRemote && !isMounted;
 
   const refreshTree = useFileStore((s) => s.refreshTree);
   const createFile = useFileStore((s) => s.createFile);
@@ -710,8 +723,9 @@ export function FileExplorer() {
     onNewFile: handleNewFile,
     onNewFolder: handleNewFolder,
     clipboardPath,
-    remote: isRemote,
-  }), [handleCopyPath, handleCopyFile, handlePaste, handleStartRename, handleRequestDelete, handleInsertToChat, handleNewFile, handleNewFolder, clipboardPath, isRemote]);
+    remote: readOnly,
+    mounted: isMounted,
+  }), [handleCopyPath, handleCopyFile, handlePaste, handleStartRename, handleRequestDelete, handleInsertToChat, handleNewFile, handleNewFolder, clipboardPath, readOnly, isMounted]);
 
   // No project selected
   if (!workingDirectory) {
@@ -763,7 +777,7 @@ export function FileExplorer() {
           )}
         </div>
         <div className="flex items-center gap-0.5">
-          {!isRemote && (
+          {!readOnly && (
             <>
           <button onClick={() => handleNewFile(workingDirectory || rootPath)}
             className="p-1.5 rounded-lg hover:bg-bg-secondary active:bg-bg-tertiary

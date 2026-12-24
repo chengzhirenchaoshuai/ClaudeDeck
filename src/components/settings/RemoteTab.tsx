@@ -3,17 +3,19 @@ import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { bridge } from '../../lib/tauri-bridge';
 import { getHomeDirOnce } from '../../lib/home-dir';
 import type {
-  RemoteHost, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform, NetGuardStatus,
+  RemoteHost, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform, NetGuardStatus, PathMount,
 } from '../../lib/tauri-bridge';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore } from '../../stores/usageStore';
 import { startRemoteProject } from '../../lib/remote';
+import { localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
 import { RemoteErrorText } from './RemoteErrorText';
 import { buildTestSteps } from './remote-test-steps';
 import { SshEffectiveHint } from './SshEffectiveHint';
 import { EgressCheck } from './EgressCheck';
+import { MountsEditor } from './MountsEditor';
 import type { StepLevel, TestStep } from './remote-test-steps';
 
 const INPUT_CLS = `w-full px-2.5 py-1.5 rounded border border-border-subtle bg-bg-secondary
@@ -30,6 +32,8 @@ const EMPTY_FORM = {
   platform: '' as RemotePlatform | '',
   network: 'auto' as RemoteNetwork,
   proxyUrl: '',
+  /** 目录映射，每行一条：本机目录 ↔ 远端目录 */
+  mounts: [] as PathMount[],
 };
 
 const NETWORKS: RemoteNetwork[] = ['auto', 'transparent', 'fixed'];
@@ -129,6 +133,8 @@ export function RemoteTab() {
         platform: form.platform || null,
         network: form.network,
         proxyUrl: form.network === 'fixed' ? form.proxyUrl.trim() : null,
+        // 两边都空的行由后端丢掉；空数组表示清空映射
+        mounts: form.mounts,
       });
       if (editingId) {
         // 连接目标可能已换成另一台机器，之前的测试结果、配置和用量都不再可信
@@ -158,6 +164,7 @@ export function RemoteTab() {
       platform: host.platform ?? '',
       network: host.network ?? 'auto',
       proxyUrl: host.proxyUrl ?? '',
+      mounts: host.mounts ?? [],
     });
     setFormError(null);
   };
@@ -249,6 +256,25 @@ export function RemoteTab() {
     } finally {
       setCheckingDir(null);
     }
+  };
+
+  /** 主机配了目录映射时选本机文件夹，换算成远端路径填进路径框 */
+  const pickMountedFolder = async (host: RemoteHost) => {
+    const mounts = (host.mounts ?? []).filter((m) => m.local && m.remote);
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+      title: t('remote.mounts.pickFolder'),
+      defaultPath: mounts[0]?.local,
+    }).catch(() => null);
+    if (typeof selected !== 'string') return;
+    const remote = localToRemote(mounts, selected);
+    if (!remote) {
+      setDirErrors((prev) => ({ ...prev, [host.id]: t('remote.mounts.outside') }));
+      return;
+    }
+    setDirErrors((prev) => { const next = { ...prev }; delete next[host.id]; return next; });
+    setPaths((prev) => ({ ...prev, [host.id]: remote }));
   };
 
   const handleReadConfig = async (id: string) => {
@@ -356,7 +382,13 @@ export function RemoteTab() {
                 onChange={(e) => setForm({ ...form, proxyUrl: e.target.value })} />
             </label>
           )}
-          {formError && ('key' in formError
+          <MountsEditor
+            mounts={form.mounts}
+            // 平台选了“自动识别”时按已识别的结果给示例
+            linux={(form.platform || hosts.find((h) => h.id === editingId)?.platform) === 'linux'}
+            onChange={(mounts) => setForm({ ...form, mounts })}
+          />
+          {formError &&('key' in formError
             ? <div className="text-xs text-red-500">{t(formError.key)}</div>
             : <RemoteErrorText raw={formError.raw} />)}
           <div className="flex gap-2">
@@ -446,6 +478,11 @@ export function RemoteTab() {
                 value={paths[host.id] || ''}
                 onChange={(e) => setPaths({ ...paths, [host.id]: e.target.value })}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleNewChat(host.id); }} />
+              {(host.mounts?.length ?? 0) > 0 && (
+                <button className={`${BTN_CLS} whitespace-nowrap`} onClick={() => pickMountedFolder(host)}>
+                  {t('remote.mounts.pickFolder')}
+                </button>
+              )}
               <button className={`${BTN_CLS} whitespace-nowrap`}
                 disabled={!(paths[host.id] || '').trim() || checkingDir === host.id}
                 onClick={() => handleNewChat(host.id)}>

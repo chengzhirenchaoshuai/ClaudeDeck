@@ -50,6 +50,19 @@ pub struct RemoteHost {
     /// `network` 为 `fixed` 时使用的代理地址，如 `http://127.0.0.1:7890`
     #[serde(default)]
     pub proxy_url: Option<String>,
+    /// 目录映射：本机目录挂进了远端（如容器的 bind mount），见 `remote_mount`
+    #[serde(default)]
+    pub mounts: Option<Vec<PathMount>>,
+}
+
+/// 一条目录映射。两边都用正斜杠、不带末尾斜杠，保存时规范化
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathMount {
+    /// 本机目录，如 `F:/AI/mywork`
+    pub local: String,
+    /// 远端看到的目录，如 `/workspace/code`
+    pub remote: String,
 }
 
 /// 远端怎么上网，决定启动会话时怎样处理代理变量
@@ -2143,6 +2156,25 @@ fn identity_to_check<'a>(saved: &[RemoteHost], host: &'a RemoteHost) -> Option<&
     (!unchanged).then_some(f)
 }
 
+/// 规范化目录映射：两边都空的行丢掉；本机目录必须存在；远端目录按平台校验
+fn normalize_mounts(mounts: Vec<PathMount>, linux: bool) -> Result<Vec<PathMount>, String> {
+    let mut out = Vec::new();
+    for m in mounts {
+        if m.local.trim().is_empty() && m.remote.trim().is_empty() {
+            continue;
+        }
+        let local = super::remote_mount::normalize_local(&m.local)
+            .ok_or_else(|| err_detail(err_code!("mount_local_invalid"), m.local.trim()))?;
+        if !std::path::Path::new(&local).is_dir() {
+            return Err(err_detail(err_code!("mount_local_missing"), &local));
+        }
+        let remote = super::remote_mount::normalize_remote(&m.remote, linux)
+            .ok_or_else(|| err_detail(err_code!("mount_remote_invalid"), m.remote.trim()))?;
+        out.push(PathMount { local, remote });
+    }
+    Ok(out)
+}
+
 /// 新增或更新（按 id）一个远程主机。
 /// 前端没传平台时保留原来的识别结果，否则编辑一次主机就会把它清掉。
 #[tauri::command]
@@ -2161,6 +2193,13 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
     host.proxy_url = host.proxy_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     host.identity_file = host.identity_file.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
     let mut hosts = load_hosts()?;
+    if let Some(mounts) = host.mounts.take() {
+        // 远端路径按平台校验：平台没传时用已保存的识别结果
+        let linux = host.platform.as_deref().or_else(|| {
+            hosts.iter().find(|h| h.id == host.id).and_then(|h| h.platform.as_deref())
+        }) == Some("linux");
+        host.mounts = Some(normalize_mounts(mounts, linux)?);
+    }
     // 私钥文件不存在时 ssh 只会警告后改用别的私钥，报错会很费解，保存时就拦下。
     // 只检查新填或改过的路径：私钥暂时不在（如在移动硬盘上）时，不妨碍改这台主机的其他设置
     if let Some(f) = identity_to_check(&hosts, &host) {
@@ -2172,6 +2211,9 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
         Some(existing) => {
             if host.platform.is_none() {
                 host.platform = existing.platform.take();
+            }
+            if host.mounts.is_none() {
+                host.mounts = existing.mounts.take();
             }
             if host.network.is_none() {
                 host.network = existing.network.take();

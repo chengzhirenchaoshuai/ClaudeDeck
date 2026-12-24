@@ -2,6 +2,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useChatStore } from '../stores/chatStore';
 import { useAgentStore } from '../stores/agentStore';
+import { remoteToLocal } from './remote-mount';
 
 export const LOCAL_ENV = 'local';
 
@@ -40,6 +41,18 @@ export function remoteHostOf(uri: string): string | undefined {
 export function isLinuxHost(hostId: string | undefined): boolean {
   if (!hostId) return false;
   return useSessionStore.getState().remoteHosts.find((h) => h.id === hostId)?.platform === 'linux';
+}
+
+/**
+ * 远程路径是否落在主机的目录映射里（本机已挂进远端）：这样的文件由本机直接读写，
+ * 文件面板可以新建、重命名、删除、编辑。本机目录是否真的存在由后端再查，不在时写操作会报错。
+ */
+export function isMountedRemotePath(uri: string | null | undefined): boolean {
+  const hostId = uri ? remoteHostOf(uri) : undefined;
+  if (!hostId) return false;
+  const host = useSessionStore.getState().remoteHosts.find((h) => h.id === hostId);
+  if (!host?.mounts?.length) return false;
+  return remoteToLocal(host.mounts, remoteNativePath(uri!), host.platform === 'linux') !== null;
 }
 
 /**
