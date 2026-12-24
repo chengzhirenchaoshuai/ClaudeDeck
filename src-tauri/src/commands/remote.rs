@@ -343,18 +343,13 @@ if (-not $env:NO_PROXY) { $env:NO_PROXY = 'localhost,127.0.0.1,::1' }
 /// （Linux 上写 NUL 会在当前目录生成一个叫 NUL 的文件）。
 /// 防火墙、注册表系统代理两项只有 Windows 有，Linux 上脚本照样跑，取不到就返回空，由 `platform` 字段告诉前端不适用。
 ///
-/// 出口 IP 和访问 Anthropic 走同一条路：transparent 直接访问（网络由远端环境接管），
-/// 其余经找到的代理（-x）；没有可用代理时两项都不查，不会直连暴露真实 IP。
-/// 出口 IP 取自 `api.anthropic.com/cdn-cgi/trace`（Cloudflare 返回的 `ip=`、`loc=`），不用 ipinfo.io 这类第三方：
-/// 代理多半按域名分流，只有 Anthropic 的域名走专线，查第三方可能按 DIRECT 规则直连出去，
-/// 既把真实 IP 暴露给第三方，查到的也不是 claude 实际走的线路。
+/// transparent 直接访问（网络由远端环境接管），其余经找到的代理（-x）。出口 IP 默认不查，见 `REMOTE_EGRESS`。
 ///
 /// auto 模式什么代理都没找到时（`$source -eq 'none'`），再看本机有没有透明代理的迹象：
 /// TUN 网卡（如 GoldCage 的 `tun0`，sing-box 跑在共享网络的另一个容器里，进程看不到）或代理程序进程。
 /// 只读网卡列表和进程名，不发外网请求；Tailscale、WireGuard 这类 VPN 网卡不算。
 const REMOTE_NET_STATUS: &str = r#"
 $api = $null
-$egress = $null
 $direct = $source -eq 'transparent'
 if ($reachable -or $direct) {
   $env:NO_PROXY = $null
@@ -367,12 +362,6 @@ if ($reachable -or $direct) {
   if ($f.Count -ge 2) { $ms = [int](1000 * [double]::Parse($f[1], [Globalization.CultureInfo]::InvariantCulture)) }
   if ($f[0] -match '^[1-9]\d\d$') { $status = [int]$f[0] } else { $err = if ($f.Count -ge 3 -and $f[2]) { $f[2] } else { 'curl: ' + $LASTEXITCODE } }
   $api = [pscustomobject]@{ status = $status; error = $err; millis = $ms }
-  $tr = [string]((& __CURL__ -q -s --ssl-no-revoke --connect-timeout 8 --max-time 12 @px https://api.anthropic.com/cdn-cgi/trace) -join "`n")
-  if ($tr -match '(?m)^ip=(\S+)') {
-    $ip = $Matches[1]
-    $loc = if ($tr -match '(?m)^loc=(\S+)') { $Matches[1] } else { '' }
-    $egress = [pscustomobject]@{ ip = $ip; loc = $loc }
-  }
 }
 $tunnel = $null
 if ($source -eq 'none') {
@@ -404,8 +393,50 @@ if ($cli) {
 $is = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
 $sys = $null
 if ($is.ProxyEnable -eq 1 -and $is.ProxyServer) { $sys = [string]$is.ProxyServer }
-Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy; proxySource = $source; proxyReachable = $reachable; systemProxy = $sys; firewallEnabled = $enabled; firewallError = $fwError; programs = @($programs); api = $api; egress = $egress; tunnel = $tunnel }) -Depth 4 -Compress)
+Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy; proxySource = $source; proxyReachable = $reachable; systemProxy = $sys; firewallEnabled = $enabled; firewallError = $fwError; programs = @($programs); api = $api; tunnel = $tunnel }) -Depth 4 -Compress)
 "#;
+
+/// 查询远端的出口 IP（接在 `REMOTE_PROXY_DETECT` 之后），只在用户点按钮时运行，检测网络时默认不查。
+/// 和访问 Anthropic 走同一条路：transparent 直接访问，其余经找到的代理（-x）；
+/// 没有可用代理时不查（`checked = false`），否则就是直连，会暴露真实 IP。
+/// 取自 `api.anthropic.com/cdn-cgi/trace`（Cloudflare 返回的 `ip=`、`loc=`），不用 ipinfo.io 这类第三方：
+/// 代理多半按域名分流，只有 Anthropic 的域名走专线，查第三方可能按 DIRECT 规则直连出去，
+/// 既把真实 IP 暴露给第三方，查到的也不是 claude 实际走的线路。
+const REMOTE_EGRESS: &str = r#"
+$egress = $null
+$direct = $source -eq 'transparent'
+$checked = [bool]($reachable -or $direct)
+if ($checked) {
+  $env:NO_PROXY = $null
+  $px = if ($direct) { @() } else { @('-x', $proxy) }
+  $tr = [string]((& __CURL__ -q -s --ssl-no-revoke --connect-timeout 8 --max-time 12 @px https://api.anthropic.com/cdn-cgi/trace) -join "`n")
+  if ($tr -match '(?m)^ip=(\S+)') {
+    $ip = $Matches[1]
+    $loc = if ($tr -match '(?m)^loc=(\S+)') { $Matches[1] } else { '' }
+    $egress = [pscustomobject]@{ ip = $ip; loc = $loc }
+  }
+}
+Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ checked = $checked; egress = $egress }) -Compress)
+"#;
+
+/// 远端的出口 IP：`{ checked, egress: { ip, loc } | null }`，见 `REMOTE_EGRESS`。
+#[tauri::command]
+pub async fn get_remote_egress(host_id: String) -> Result<Value, String> {
+    let host = find_host(&host_id)?;
+    let curl = if host.is_linux() { "curl" } else { "curl.exe" };
+    let script = format!("{}{}", ps_proxy_detect(&host), REMOTE_EGRESS.replace("__CURL__", curl));
+    let (stdout, stderr, code) =
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(30)).await?;
+    if code != 0 {
+        return Err(if stderr.trim().is_empty() {
+            err_code!("read_failed", "net_status", code)
+        } else {
+            stderr.trim().to_string()
+        });
+    }
+    serde_json::from_str(stdout.trim().trim_start_matches('\u{feff}'))
+        .map_err(|e| err_detail(err_code!("parse_failed", "net_status"), e))
+}
 
 /// 远端的网络与安全状态：代理、经代理访问 Anthropic、防火墙是否拦截远端 CLI。
 #[tauri::command]

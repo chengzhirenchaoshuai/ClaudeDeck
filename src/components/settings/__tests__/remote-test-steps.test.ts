@@ -16,7 +16,7 @@ const okLinux: RemoteTestResult = {
   loggedIn: true,
 };
 
-const net = (api: NetGuardStatus['api'], egress?: NetGuardStatus['egress']): NetGuardStatus => ({
+const net = (api: NetGuardStatus['api']): NetGuardStatus => ({
   proxyUrl: null,
   proxySource: 'transparent',
   proxyReachable: false,
@@ -26,7 +26,6 @@ const net = (api: NetGuardStatus['api'], egress?: NetGuardStatus['egress']): Net
   programs: [],
   api,
   firewallError: null,
-  egress,
 });
 
 const levels = (steps: ReturnType<typeof buildTestSteps>) => steps.map((s) => `${s.key}:${s.level}`);
@@ -94,15 +93,14 @@ describe('buildTestSteps', () => {
       .toMatchObject({ level: 'warn' });
   });
 
-  it('网络：检测中、检测失败、通过（带出口 IP）、403', () => {
+  it('网络：检测中、检测失败、通过（不带出口 IP，出口另有按钮查）、403', () => {
     expect(buildTestSteps(okLinux, undefined, t)[5]).toMatchObject({ level: 'pending', detail: 'net.checking' });
     expect(buildTestSteps(okLinux, 'ERR:remote_timeout:30', t)[5])
       .toMatchObject({ level: 'bad', error: 'ERR:remote_timeout:30' });
 
-    // 203.0.113.0/24 是文档保留地址段
-    const ok = buildTestSteps(okLinux, net({ status: 200, error: null, millis: 120 }, { ip: '203.0.113.5', loc: 'KR' }), t)[5];
+    const ok = buildTestSteps(okLinux, net({ status: 200, error: null, millis: 120 }), t)[5];
     expect(ok.level).toBe('ok');
-    expect(ok.detail).toBe('net.apiOk · net.egress: 203.0.113.5 · KR');
+    expect(ok.detail).toBe('net.apiOk');
 
     expect(buildTestSteps(okLinux, net({ status: 403, error: null, millis: 80 }), t)[5].level).toBe('bad');
     expect(buildTestSteps(okLinux, net(null), t)[5]).toMatchObject({ level: 'warn', detail: 'net.apiSkipped' });

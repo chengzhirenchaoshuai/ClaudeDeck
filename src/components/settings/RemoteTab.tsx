@@ -13,6 +13,7 @@ import { useT } from '../../lib/i18n';
 import { RemoteErrorText } from './RemoteErrorText';
 import { buildTestSteps } from './remote-test-steps';
 import { SshEffectiveHint } from './SshEffectiveHint';
+import { EgressCheck } from './EgressCheck';
 import type { StepLevel, TestStep } from './remote-test-steps';
 
 const INPUT_CLS = `w-full px-2.5 py-1.5 rounded border border-border-subtle bg-bg-secondary
@@ -424,6 +425,18 @@ export function RemoteTab() {
             </div>
 
             {result && <TestSteps steps={buildTestSteps(result, netResults[host.id], t)} />}
+            {/* 出口 IP 默认不查：有可用的路（透明代理或代理可用）时给个按钮，点了才查 */}
+            {(() => {
+              const net = netResults[host.id];
+              if (typeof net !== 'object' || !(net.network === 'transparent' || (net.proxyUrl && net.proxyReachable))) return null;
+              return (
+                <div className="flex gap-2 text-xs">
+                  <span className="w-3 shrink-0" />
+                  <span className="text-text-secondary">{t('net.egress')}</span>
+                  <EgressCheck hostId={host.id} />
+                </div>
+              );
+            })()}
             {remoteErrors[host.id] && <RemoteErrorText raw={remoteErrors[host.id]} />}
 
             <div className="flex items-center gap-2">

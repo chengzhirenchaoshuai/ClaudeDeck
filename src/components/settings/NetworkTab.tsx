@@ -6,6 +6,7 @@ import { useT } from '../../lib/i18n';
 import { Row, Section, Toggle } from './GeneralTab';
 import { RemoteErrorText } from './RemoteErrorText';
 import { localizeBackendError } from '../../lib/backend-error';
+import { EgressCheck } from './EgressCheck';
 
 type T = ReturnType<typeof useT>;
 
@@ -42,11 +43,6 @@ export function apiVerdict(
     return { level: 'ok', text: t('net.apiOk').replace('{status}', String(api.status)).replace('{ms}', String(api.millis)) };
   }
   return { level: 'bad', text: `${t('net.apiFailed')}：${api.error ?? ''}` };
-}
-
-/** 出口 IP 和国家/地区代码，如 `1.2.3.4 · KR`（远程主机页的分步测试也用） */
-export function egressText(egress: NonNullable<NetGuardStatus['egress']>): string {
-  return [egress.ip, egress.loc].filter(Boolean).join(' · ');
 }
 
 /** 需要修复的程序：能拦截却没被拦截 */
@@ -139,22 +135,27 @@ function ProgramList({ programs }: { programs: NetGuardStatus['programs'] }) {
  * 一台机器（本机或远程主机）的连接状态。
  * 本机没装 CLI、或当前处于远程环境时，claude 不在本机运行，没有代理是正常情况，只作中性提示。
  */
-function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = false, hasRemoteHosts = false }: {
+function StatusSection({ title, load, recheckKey, hostId, inRemoteEnv = false, hasRemoteHosts = false }: {
   title: string;
+  /** 远程主机编号；本机检测不传 */
+  hostId?: string;
   load: () => Promise<NetGuardStatus>;
   /** 变化时自动重新检测 */
   recheckKey: string;
-  remote?: boolean;
   inRemoteEnv?: boolean;
   hasRemoteHosts?: boolean;
 }) {
   const t = useT();
+  const remote = !!hostId;
   const [status, setStatus] = useState<NetGuardStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 每次重新检测加一，出口 IP 的查询结果随之清掉（代理可能已经变了）
+  const [runs, setRuns] = useState(0);
   const refresh = useCallback(async () => {
     setLoading(true);
     setError('');
+    setRuns((n) => n + 1);
     try {
       setStatus(await load());
     } catch (e) {
@@ -222,14 +223,12 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
                 ? <Muted>{t('net.notChecked')}</Muted>
                 : api && <Badge level={api.level}>{api.text}</Badge>}
             </Row>
-            {/* 透明代理总显示；经代理时查到了才显示（本机检测不查出口 IP） */}
-            {(transparent || status.egress) && (
+            {/* 出口 IP 只在远程主机上、点按钮才查；没有可用的路时不查，避免直连 */}
+            {hostId && (
               <Row title={t('net.egress')} hint={t(transparent ? 'net.egressHint' : 'net.egressProxyHint')}>
-                <Muted>
-                  {status.egress
-                    ? egressText(status.egress)
-                    : t('net.egressUnknown')}
-                </Muted>
+                {transparent || proxyOk
+                  ? <EgressCheck key={runs} hostId={hostId} />
+                  : <Muted>{t('net.egressNoRoute')}</Muted>}
               </Row>
             )}
             <Row title={t('net.systemProxy')} hint={linux ? undefined : t('net.systemProxyHint')}>
@@ -272,7 +271,7 @@ function RemoteStatusSection({ hostId, recheckKey }: { hostId: string; recheckKe
   const load = useCallback(() => bridge.getRemoteNetStatus(hostId), [hostId]);
   return (
     <StatusSection
-      remote
+      hostId={hostId}
       title={t('net.section.remote').replace('{host}', hostId)}
       load={load}
       recheckKey={recheckKey}

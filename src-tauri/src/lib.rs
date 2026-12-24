@@ -573,6 +573,7 @@ pub fn run() {
             commands::remote::remote_dir,
             commands::remote::test_remote_connection,
             commands::remote::get_remote_net_status,
+            commands::remote::get_remote_egress,
             commands::remote::open_remote_in_vscode,
             commands::remote::open_remote_terminal,
             commands::remote::load_remote_custom_previews,

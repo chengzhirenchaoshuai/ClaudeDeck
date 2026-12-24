@@ -361,13 +361,16 @@ export interface NetGuardStatus {
   /** 以下只有远端检测会返回 */
   platform?: RemotePlatform;
   network?: RemoteNetwork;
-  /**
-   * Anthropic 看到的出口 IP 和国家/地区代码（api.anthropic.com/cdn-cgi/trace）：transparent 直接查，
-   * 其余经可用的代理查；没有可用代理或查不到为 null
-   */
-  egress?: { ip: string; loc: string } | null;
   /** auto 模式没找到代理时，远端透明代理的迹象（TUN 网卡名、代理程序进程名）；没有迹象为 null */
   tunnel?: { iface: string | null; process: string | null } | null;
+}
+
+/** 远程主机的出口 IP 查询结果 */
+export interface RemoteEgress {
+  /** 有可用的路（透明代理或可用的代理）才查；false 表示没查，避免直连 */
+  checked: boolean;
+  /** Anthropic 看到的地址和国家/地区代码（api.anthropic.com/cdn-cgi/trace），查不到为 null */
+  egress: { ip: string; loc: string } | null;
 }
 
 export interface ConnectionTestResult {
@@ -871,6 +874,9 @@ export const bridge = {
   /** 远程主机的网络与安全状态（经 ssh 在远端只读检测） */
   getRemoteNetStatus: (hostId: string) =>
     invoke<NetGuardStatus>('get_remote_net_status', { hostId }).then(localizeNetStatus),
+
+  /** 远程主机的出口 IP：用户点按钮才查，走与访问 Anthropic 相同的路；没有可用代理时不查（checked 为 false） */
+  getRemoteEgress: (hostId: string) => invoke<RemoteEgress>('get_remote_egress', { hostId }),
 
   /** 重建「ClaudeDeck 防泄漏」防火墙规则（会弹出 UAC），返回写入的规则数 */
   repairFirewallRules: () => invoke<number>('repair_firewall_rules'),
