@@ -10,6 +10,7 @@ import { startRemoteProject } from '../../lib/remote';
 import { useT } from '../../lib/i18n';
 import { RemoteErrorText } from './RemoteErrorText';
 import { buildTestSteps } from './remote-test-steps';
+import { SshEffectiveHint } from './SshEffectiveHint';
 import type { StepLevel, TestStep } from './remote-test-steps';
 
 const INPUT_CLS = `w-full px-2.5 py-1.5 rounded border border-border-subtle bg-bg-secondary
@@ -248,6 +249,7 @@ export function RemoteTab() {
               {sshAliases.map((a) => <option key={a} value={a} />)}
             </datalist>
           </label>
+          <SshEffectiveHint destination={form.destination} port={form.port} identityFile={form.identityFile} />
           <div className="grid grid-cols-2 gap-2">
             <label className="block text-xs text-text-secondary">
               {t('remote.port')}

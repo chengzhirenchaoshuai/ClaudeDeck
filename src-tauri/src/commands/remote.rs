@@ -2090,6 +2090,76 @@ pub async fn list_ssh_config_hosts() -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// `ssh -G` 解析出的实际连接参数（不连接远端），供主机表单显示别名展开后的结果
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SshEffective {
+    hostname: String,
+    user: String,
+    port: u16,
+    /// 本机确实存在的私钥文件（ssh -G 还会列出不存在的默认路径，已滤掉）
+    identity_files: Vec<String>,
+    proxy_jump: Option<String>,
+}
+
+/// 解析 `ssh -G` 的输出：每行 `关键字 值`，关键字为小写；identityfile 可有多行
+fn parse_ssh_g(stdout: &str, home: Option<&std::path::Path>) -> SshEffective {
+    let mut eff = SshEffective { port: 22, ..Default::default() };
+    for line in stdout.lines() {
+        let Some((key, value)) = line.trim().split_once(' ') else { continue };
+        let value = value.trim();
+        match key.to_ascii_lowercase().as_str() {
+            "hostname" => eff.hostname = value.to_string(),
+            "user" => eff.user = value.to_string(),
+            "port" => eff.port = value.parse().unwrap_or(22),
+            "proxyjump" if value != "none" => eff.proxy_jump = Some(value.to_string()),
+            "identityfile" => {
+                // ~ 开头按本机用户目录展开后再判断文件是否存在
+                let path = match (value.strip_prefix("~/").or(value.strip_prefix("~\\")), home) {
+                    (Some(rest), Some(home)) => home.join(rest),
+                    _ => std::path::PathBuf::from(value),
+                };
+                if path.is_file() && !eff.identity_files.iter().any(|f| f == value) {
+                    eff.identity_files.push(value.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    eff
+}
+
+/// 用 `ssh -G <目标>` 查看 ssh 配置展开后实际生效的主机、端口、用户和私钥。
+/// 只读本机 ssh 配置，不连接远端；不带表单里的端口和私钥，由前端决定以哪边为准。
+#[tauri::command]
+pub async fn resolve_ssh_destination(destination: String) -> Result<SshEffective, String> {
+    let dest = destination.trim();
+    // 与 validate_host 相同：以 - 开头会被当作 ssh 选项
+    if dest.is_empty() || dest.starts_with('-') || dest.chars().any(|c| c.is_whitespace()) {
+        return Err(err_code!("destination_invalid"));
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        Command::new("ssh")
+            .arg("-G")
+            .arg(dest)
+            .stdin(Stdio::null())
+            .creation_flags(0x08000000)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| err_detail(err_code!("ssh_config_failed"), "timeout"))?
+    .map_err(|e| err_detail(err_code!("ssh_spawn"), e))?;
+    if !output.status.success() {
+        return Err(err_detail(
+            err_code!("ssh_config_failed"),
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
+    }
+    Ok(parse_ssh_g(&String::from_utf8_lossy(&output.stdout), dirs::home_dir().as_deref()))
+}
+
 /// 由 `uname -s` 的结果判断远端平台。只有正好是 `Linux` 才算 Linux；命令失败（cmd、PowerShell
 /// 都不认 uname）或输出 `MINGW64_NT-...`、`MSYS_NT-...`（远端 Windows 的 PATH 里有 Git 的 usr/bin）
 /// 都是 Windows；macOS 不支持。
@@ -2615,6 +2685,33 @@ mod tests {
         assert!(validate_host(&host("h", "  -oProxyCommand=calc")).is_err());
         assert!(validate_host(&host("h", "win pc")).is_err());
         assert!(validate_host(&host("h", "   ")).is_err());
+    }
+
+    #[test]
+    fn ssh_g_parsing() {
+        let dir = std::env::temp_dir().join(format!("claudedeck-ssh-g-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+        std::fs::write(dir.join(".ssh").join("id_test"), "").unwrap();
+        let out = "host gc\nuser abc\nhostname 127.0.0.1\nport 2222\n\
+                   identityfile ~/.ssh/id_missing\nidentityfile ~/.ssh/id_test\nidentityfile ~/.ssh/id_test\n\
+                   proxyjump none\n";
+        let eff = parse_ssh_g(out, Some(&dir));
+        assert_eq!(
+            eff,
+            SshEffective {
+                hostname: "127.0.0.1".into(),
+                user: "abc".into(),
+                port: 2222,
+                // 不存在的默认私钥滤掉，重复的只留一条
+                identity_files: vec!["~/.ssh/id_test".into()],
+                proxy_jump: None,
+            }
+        );
+        // 端口解析不了按 22；proxyjump 有值时保留
+        let eff = parse_ssh_g("hostname h\nport x\nProxyJump bastion\n", Some(&dir));
+        assert_eq!(eff.port, 22);
+        assert_eq!(eff.proxy_jump.as_deref(), Some("bastion"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -249,13 +249,17 @@ Windows 远端（`self`，本机自连）作为回归测试，GoldCage 作为新
 | `sessions.rs`、`files.rs` 的中文报错改为错误码；宏挪到 crate 级 `errors.rs` | `e266fe1` |
 | 其余后端文件的中文报错改为错误码；下载进度、防火墙检测这类放在返回值字段里的原因也翻译 | `e5b6878` |
 | 托盘菜单文字跟随界面语言 | `194c83f` |
-| 测试检查后端正式代码里没有写死的中文（白名单见 `backend-error-coverage.test.ts`） | 本次提交 |
+| 测试检查后端正式代码里没有写死的中文（白名单见 `backend-error-coverage.test.ts`） | `32ac692` |
+| 测试连接改为分步显示（四.4）：SSH、远端系统（含发行版或 Windows 版本）、PowerShell、claude、登录状态、访问 Anthropic | `fd1e280` |
+| 表单里显示 `ssh -G` 展开后实际生效的用户、主机、端口、私钥（四.2） | 本次提交 |
 
 实现与文档的出入：
 
 - 登录状态只在远端截出 `loggedIn` 一项，邮箱等字段不传回本机。`auth status` 从 2.1.41 才有，2.1.325 之前有打断令牌刷新导致登出、留锁让下一个会话卡一分钟等问题（见 Claude Code CHANGELOG），所以低于 2.1.325 时不查，按"未知"处理；Linux 上另加 15 秒超时
 - 中文 Windows 远端的 PowerShell 报错经 ssh 传回后是 GBK 乱码，3.7 表里的中文报错实际匹配不到。改按不随语言变化的分类信息识别：`(claude:String) [], CommandNotFoundException`、`PathNotFound,...SetLocationCommand`。对话里只保留 stderr 最后一行，PowerShell 的最后一行是不带命令名的 `FullyQualifiedErrorId : CommandNotFoundException`，启动会话时把它当作缺 claude
 - 后台标签页的 stderr 仍逐行显示，远程会话认得出原因时另补一条提示，同一进程同一原因只提示一次。哪些进程是远程的，在 `bridge.startSession` 时按 cwd 记下（`src/lib/remote-stdin.ts`）
+- 分步测试没有做 4.4.4 的"低于最低版本时提示升级"：项目里没有定下最低 CLI 版本，不凭空设门槛。Windows 上 `powershell` 不存在时单独归为 `noPowershell`（判断依据是输出里没有 `PS:` 版本行）。访问 Anthropic 这一步复用网络页的 `get_remote_net_status`，在前几步都通过后才检测
+- `ssh -G` 只读本机 ssh 配置、不连接远端，在表单里输入停顿 0.4 秒后查询。私钥只列本机确实存在的文件（`ssh -G` 会列出不存在的默认路径）。没有按文档写"端口可不填"：表单里的端口传给 ssh 的 `-p` 会覆盖配置，所以改为表单端口与配置不同时提示"会覆盖配置里的端口"，实际连接一行显示的就是最终端口
 - 原先 `run_remote` 超时报"连接超时"并不准确：ssh 有 `ConnectTimeout=15`，连不上由 ssh 自己报错；这个超时是连上后远端命令没在时限内结束。现在返回错误码 `ERR:remote_timeout:<秒>`，前端在 `tauri-bridge` 的 invoke 里按界面语言翻译（`src/lib/backend-error.ts`），也不再套用"主机不可达"的提示
 
 ### 8.2 已验证（经 ssh 直接跑脚本，未经界面）
@@ -272,4 +276,4 @@ Windows 远端（`self`，本机自连）作为回归测试，GoldCage 作为新
 
 ### 8.4 未做
 
-第四节的 2（`ssh -G` 显示实际参数）、3（私钥选择按钮与保存时检查）、4（测试连接分步显示）、6（最近目录、新建对话前检查目录）、7（远程文件浏览）。
+第四节的 3（私钥选择按钮与保存时检查）、6（最近目录、新建对话前检查目录）、7（远程文件浏览）。

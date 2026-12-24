@@ -569,6 +569,7 @@ pub fn run() {
             commands::remote::save_remote_host,
             commands::remote::delete_remote_host,
             commands::remote::list_ssh_config_hosts,
+            commands::remote::resolve_ssh_destination,
             commands::remote::test_remote_connection,
             commands::remote::get_remote_net_status,
             commands::remote::open_remote_in_vscode,

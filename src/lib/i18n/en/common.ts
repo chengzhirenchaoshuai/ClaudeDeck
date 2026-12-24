@@ -85,6 +85,7 @@ export default {
   'backendErr.unknown_platform': 'Unknown remote platform',
   'backendErr.unknown_network': 'Unknown network mode',
   'backendErr.ssh_spawn': 'Could not start ssh (make sure the OpenSSH client is installed)',
+  'backendErr.ssh_config_failed': 'Failed to read the ssh configuration',
   'backendErr.ssh_wait': 'Failed while waiting for ssh to finish',
   'backendErr.scp_spawn': 'Could not start scp (make sure the OpenSSH client is installed)',
   'backendErr.serialize_failed': 'Serialization failed',
