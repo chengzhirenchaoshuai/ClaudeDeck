@@ -243,13 +243,15 @@ Windows 远端（`self`，本机自连）作为回归测试，GoldCage 作为新
 | 网络方式 auto / transparent / fixed（3.4），网络页显示透明代理与出口 IP | `8226ae6` |
 | 前端路径处理（3.8）、平台和网络方式下拉、卡片平台标签、`'端口无效'` 改走 i18n（四.1、四.5、四.8） | `75efc54` |
 | 错误提示（3.7）：设置页的测试结果与远端错误、网络页；测试连接检查 `claude auth status` 登录状态（4.4.5） | `01cf92e` |
-| 对话里远程会话启动失败也显示原因；测试连接结果改为结构化字段、文案由前端走 i18n；`auth status` 只在远端 ≥ 2.1.325 时调用 | 本次提交 |
+| 对话里远程会话启动失败也显示原因；测试连接结果改为结构化字段、文案由前端走 i18n；`auth status` 只在远端 ≥ 2.1.325 时调用 | `c860084` |
+| 后台标签页的远程报错提示；远端命令超时改为错误码，按界面语言显示 | 本次提交 |
 
 实现与文档的出入：
 
 - 登录状态只在远端截出 `loggedIn` 一项，邮箱等字段不传回本机。`auth status` 从 2.1.41 才有，2.1.325 之前有打断令牌刷新导致登出、留锁让下一个会话卡一分钟等问题（见 Claude Code CHANGELOG），所以低于 2.1.325 时不查，按"未知"处理；Linux 上另加 15 秒超时
 - 中文 Windows 远端的 PowerShell 报错经 ssh 传回后是 GBK 乱码，3.7 表里的中文报错实际匹配不到。改按不随语言变化的分类信息识别：`(claude:String) [], CommandNotFoundException`、`PathNotFound,...SetLocationCommand`。对话里只保留 stderr 最后一行，PowerShell 的最后一行是不带命令名的 `FullyQualifiedErrorId : CommandNotFoundException`，启动会话时把它当作缺 claude
-- 后台标签页的 stderr 仍逐行原样显示，没有加原因提示
+- 后台标签页的 stderr 仍逐行显示，远程会话认得出原因时另补一条提示，同一进程同一原因只提示一次。哪些进程是远程的，在 `bridge.startSession` 时按 cwd 记下（`src/lib/remote-stdin.ts`）
+- 原先 `run_remote` 超时报"连接超时"并不准确：ssh 有 `ConnectTimeout=15`，连不上由 ssh 自己报错；这个超时是连上后远端命令没在时限内结束。现在返回错误码 `ERR:remote_timeout:<秒>`，前端在 `tauri-bridge` 的 invoke 里按界面语言翻译（`src/lib/backend-error.ts`），也不再套用"主机不可达"的提示
 
 ### 8.2 已验证（经 ssh 直接跑脚本，未经界面）
 

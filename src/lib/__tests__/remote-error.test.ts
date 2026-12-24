@@ -11,7 +11,9 @@ describe('explainRemoteError', () => {
     expect(explainRemoteError('@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@')).toBe('remote.err.hostKeyChanged');
     expect(explainRemoteError('Host key verification failed.')).toBe('remote.err.hostKeyUnknown');
     expect(explainRemoteError('ssh: connect to host 10.0.0.1 port 22: Connection timed out')).toBe('remote.err.timeout');
-    expect(explainRemoteError('连接超时')).toBe('remote.err.timeout');
+    // 远端命令超时不是主机不可达
+    expect(explainRemoteError('The remote command did not finish within 30 seconds')).toBeNull();
+    expect(explainRemoteError('远端命令 30 秒内没有完成')).toBeNull();
   });
 
   it('远端缺命令', () => {

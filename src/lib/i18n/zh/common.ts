@@ -53,6 +53,10 @@ export default {
   'project.recheck': '重新检查',
   'project.reselect': '重新选择',
 
+  // 后端错误码（Rust 返回 ERR:<代码>:<参数>，见 lib/backend-error.ts）
+  'backendErr.remote_timeout': '远端命令 {arg} 秒内没有完成：ssh 已连上，可能是网络太慢或远端卡住，可以重试',
+  'backendErr.upload_timeout': '上传附件到远端超时（{arg} 秒）',
+
   // Error classification
   'error.technicalSummary': '遇到了一个技术问题，通常重试即可解决。',
   'error.showDetails': '查看详情',

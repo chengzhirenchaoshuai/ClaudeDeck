@@ -578,6 +578,10 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// 需要前端按界面语言翻译的错误：`ERR:<代码>:<参数>`，前端 `src/lib/backend-error.ts` 识别，
+/// 词条为 `backendErr.<代码>`，参数替换 `{arg}`。
+const ERR_CODE_PREFIX: &str = "ERR:";
+
 /// 在远端执行一条命令并等待结束，返回 (stdout, stderr, 退出码)。
 pub async fn run_remote(
     host: &RemoteHost,
@@ -593,9 +597,11 @@ pub async fn run_remote(
     let child = cmd
         .spawn()
         .map_err(|e| format!("无法启动 ssh（请确认系统已安装 OpenSSH 客户端）: {}", e))?;
+    // ssh 自己有 ConnectTimeout，连不上会由 ssh 报错；走到这里是连上了但远端命令没在时限内结束。
+    // 返回错误码而不是中文，前端 tauri-bridge 按界面语言翻译（见 backend-error.ts）
     let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
-        .map_err(|_| "连接超时".to_string())?
+        .map_err(|_| format!("{}remote_timeout:{}", ERR_CODE_PREFIX, timeout.as_secs()))?
         .map_err(|e| format!("等待 ssh 结束失败: {}", e))?;
     Ok((
         String::from_utf8_lossy(&output.stdout).to_string(),
@@ -1854,7 +1860,7 @@ async fn scp_upload(host: &RemoteHost, local_path: &std::path::Path, remote_path
             .output(),
     )
     .await
-    .map_err(|_| "上传附件到远端超时".to_string())?
+    .map_err(|_| format!("{}upload_timeout:{}", ERR_CODE_PREFIX, UPLOAD_TIMEOUT.as_secs()))?
     .map_err(|e| format!("无法启动 scp（请确认系统已安装 OpenSSH 客户端）: {}", e))?;
     if output.status.success() {
         return Ok(());

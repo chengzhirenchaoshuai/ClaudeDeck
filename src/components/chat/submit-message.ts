@@ -13,6 +13,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useProviderStore } from '../../stores/providerStore';
 import { bridge, type UnifiedCommand } from '../../lib/tauri-bridge';
 import { hasStreamListener, releaseStreamListener } from '../../lib/stream-listeners';
+import { forgetRemoteStdin } from '../../lib/remote-stdin';
 import { flushStreamBuffer } from '../../hooks/stream/buffer';
 import { persistClaudeUuid } from '../../hooks/stream/token-state';
 import {
@@ -509,6 +510,7 @@ export async function launchTurn({
     setTimeout(() => useSessionStore.getState().fetchSessions(), 1500);
   } catch (err) {
     releaseStreamListener(sessionStdinId);
+    forgetRemoteStdin(sessionStdinId);
     if (sessionStdinId) {
       useSessionStore.getState().unregisterStdinTab(sessionStdinId);
     }

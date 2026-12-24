@@ -54,6 +54,10 @@ export default {
   'project.recheck': 'Check again',
   'project.reselect': 'Reselect',
 
+  // 后端错误码（Rust 返回 ERR:<代码>:<参数>，见 lib/backend-error.ts）
+  'backendErr.remote_timeout': 'The remote command did not finish within {arg} seconds: ssh connected, but the network may be too slow or the remote is stuck. Try again',
+  'backendErr.upload_timeout': 'Uploading the attachment to the remote timed out ({arg} seconds)',
+
   // Error classification
   'error.technicalSummary': 'A technical issue occurred. Retrying usually resolves it.',
   'error.showDetails': 'Show details',

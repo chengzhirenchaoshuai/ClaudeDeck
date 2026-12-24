@@ -24,7 +24,8 @@ const RULES: [RegExp, RemoteErrorKey][] = [
   [/Permission denied \(/i, 'remote.err.publickey'],
   [/Connection refused/i, 'remote.err.refused'],
   [/Could not resolve hostname|Name or service not known/i, 'remote.err.resolve'],
-  [/timed out|连接超时/i, 'remote.err.timeout'],
+  // 只认 ssh 自己的连接超时；远端命令超时（backendErr.remote_timeout）是连上之后的事，不是主机不可达
+  [/Connection timed out|Operation timed out/i, 'remote.err.timeout'],
   // sh：「pwsh: not found」「sh: 1: pwsh: not found」；bash：「pwsh: command not found」
   [/\bpwsh\b[^\n]*not found/i, 'remote.err.pwshMissing'],
   [/\bpowershell\b[^\n]*not found/i, 'remote.err.powershellMissing'],

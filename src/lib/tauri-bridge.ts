@@ -1,6 +1,26 @@
-import { invoke, Channel } from '@tauri-apps/api/core';
+import { invoke as tauriInvoke, Channel, type InvokeArgs } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import type { GitInfo } from './git-info';
+import { markRemoteStdin } from './remote-stdin';
+
+// --- 后端错误码翻译 ---
+
+let errorLocalizer: ((message: string) => string) | null = null;
+
+/**
+ * 注册后端错误的翻译函数（启动时由 backend-error.ts 注册）。
+ * 本文件不直接引用 i18n：i18n → settingsStore → 本文件，会形成循环依赖。
+ */
+export function setErrorLocalizer(fn: (message: string) => string): void {
+  errorLocalizer = fn;
+}
+
+/** 所有命令都经这里调用：后端返回的字符串错误里带错误码（`ERR:<代码>:<参数>`）时，换成当前语言的文案 */
+function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
+  return tauriInvoke<T>(cmd, args).catch((e: unknown) => {
+    throw typeof e === 'string' && errorLocalizer ? errorLocalizer(e) : e;
+  });
+}
 
 // --- Types ---
 
@@ -447,8 +467,11 @@ export const bridge = {
   openBrowserWindow: (url: string) =>
     invoke<void>('open_browser_window', { url }),
 
-  startSession: (params: StartSessionParams) =>
-    invoke<SessionInfo>('start_claude_session', { params }),
+  startSession: (params: StartSessionParams) => {
+    // 记下远程进程，stderr 和退出时按远端原因给提示（见 remote-stdin.ts）
+    markRemoteStdin(params.session_id, params.cwd);
+    return invoke<SessionInfo>('start_claude_session', { params });
+  },
 
   sendMessage: (sessionId: string, message: string) =>
     invoke<void>('send_message', { sessionId, message }),

@@ -1,6 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { installBackendErrorLocalizer } from "./lib/backend-error";
+
+// 后端返回的错误码按界面语言翻译（见 lib/backend-error.ts）
+installBackendErrorLocalizer();
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },

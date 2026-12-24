@@ -7,6 +7,7 @@ import { releaseStreamListener } from '../../../lib/stream-listeners';
 import { t } from '../../../lib/i18n';
 import { isRemotePath } from '../../../lib/tauri-bridge';
 import { useSettingsStore } from '../../../stores/settingsStore';
+import { forgetRemoteStdin, isRemoteStdin } from '../../../lib/remote-stdin';
 import { formatErrorForUser } from '../errors';
 import { commitPartialText, hasAssistantReplyForTurn } from '../buffer';
 import { type ProcessExitMessage } from '../../../lib/stream-message';
@@ -46,8 +47,8 @@ export function handleProcessExit(ctx: StreamContext, msg: ProcessExitMessage): 
       // lastStderrRef 只记录前台会话的 stderr；后台会话的 stderr 已逐行显示在聊天中
       if (isForeground && lastStderrRef.current) {
         const stderr = lastStderrRef.current;
-        // 前台标签页的工作目录就是这个会话的项目目录
-        const remote = isRemotePath(useSettingsStore.getState().workingDirectory);
+        // 启动时记下的远程标记；页面刷新后重新接上的进程没有记录，退回看前台工作目录
+        const remote = isRemoteStdin(msgStdinId) || isRemotePath(useSettingsStore.getState().workingDirectory);
         addMessage({
           id: generateMessageId(),
           role: 'system',
@@ -72,6 +73,8 @@ export function handleProcessExit(ctx: StreamContext, msg: ProcessExitMessage): 
   // P0-5: Clean up Tauri event listeners for this session to prevent leaks
   const exitingStdinId = msg.__stdinId || useChatStore.getState().getTab(tabId)?.sessionMeta.stdinId;
   releaseStreamListener(exitingStdinId);
+  forgetRemoteStdin(exitingStdinId);
+  if (msgStdinId !== exitingStdinId) forgetRemoteStdin(msgStdinId);
   if (isForeground && window.__claudeUnlisten) {
     window.__claudeUnlisten = null;
   }

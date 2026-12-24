@@ -6,6 +6,8 @@ import { useChatStore, getActiveTabState, generateMessageId } from '../../stores
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { stripAnsi } from '../../lib/strip-ansi';
+import { t } from '../../lib/i18n';
+import { remoteHintOnce } from '../../lib/remote-stdin';
 
 export function handleStderrLine(line: string, sid: string, lastStderrRef: MutableRefObject<string>): void {
   const clean = stripAnsi(line).trim();
@@ -23,6 +25,17 @@ export function handleStderrLine(line: string, sid: string, lastStderrRef: Mutab
           content: `[stderr] ${clean}`,
           timestamp: Date.now(),
         });
+        // 远程会话：认得出远端原因（缺 claude、目录不存在、连不上等）时补一条提示
+        const hint = remoteHintOnce(sid, clean);
+        if (hint) {
+          useChatStore.getState().addMessage(ownerTabId, {
+            id: generateMessageId(),
+            role: 'system',
+            type: 'text',
+            content: t(hint),
+            timestamp: Date.now(),
+          });
+        }
       }
       return;
     }
