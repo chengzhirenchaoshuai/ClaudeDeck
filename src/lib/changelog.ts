@@ -18,6 +18,65 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.0',
+    date: '2026-12-25',
+    highlights: {
+      zh: [
+        '远程模式支持 Linux 主机，平台在测试连接时自动识别',
+        '远程主机可选网络方式：自动探测 / 透明代理 / 手动指定',
+        '测试连接分步显示，失败时给出原因和处理提示',
+      ],
+      en: [
+        'Remote mode supports Linux hosts; the platform is detected when testing the connection',
+        'Remote hosts have a network mode: auto-detect / transparent proxy / manual',
+        'Test connection shows each step, with the reason and a hint when one fails',
+      ],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: [
+            'Linux 远端经 sh 启动 claude；会话列表、用量、文件浏览需要 pwsh，没装只影响这些功能',
+            '远端有 TUN 网卡或代理程序时提示改网络方式；「查询出口 IP」点了才查，IP 默认打码',
+            '主机表单显示 ssh 实际生效的连接参数；私钥可选文件，保存时检查是否存在',
+            '新建远程对话前检查目录，不存在时询问创建；记住每台主机最近用过的目录',
+            '压缩上下文时显示「正在压缩上下文」，失败时提示',
+          ],
+          en: [
+            'Linux hosts start claude through sh; the session list, usage and file browsing need pwsh, which only affects those features',
+            'Suggests changing the network mode when the remote host has a TUN interface or proxy program; “Check egress IP” only runs when clicked and masks the IP by default',
+            'The host form shows the connection settings ssh actually uses; the key file can be picked, and is checked when saving',
+            'New remote chats check the folder first and offer to create it; recent folders are remembered per host',
+            'Shows “Compacting context” while the CLI compacts, and a hint when it fails',
+          ],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            '远程报错按界面语言显示原因，切换语言后跟着变；刷新后重新接上的会话出错也有提示',
+            '连续测试连接时旧结果覆盖新结果',
+            'Linux 远端的文件浏览和链接检查区分大小写',
+          ],
+          en: [
+            'Remote errors show the reason in the interface language and follow language changes; sessions reattached after a reload also show hints',
+            'An older test result could overwrite a newer one when testing repeatedly',
+            'File browsing and link checks are case-sensitive on Linux hosts',
+          ],
+        },
+      },
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: ['托盘菜单文字跟随界面语言'],
+          en: ['The tray menu follows the interface language'],
+        },
+      },
+    ],
+  },
+  {
     version: '1.8.9',
     date: '2026-12-22',
     highlights: {
