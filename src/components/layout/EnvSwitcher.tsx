@@ -87,6 +87,7 @@ export function EnvSwitcher() {
 export function RemotePathInput({ hostId, onOpen }: { hostId: string; onOpen: (uri: string) => void }) {
   const t = useT();
   const [value, setValue] = useState('');
+  const linux = useSessionStore((s) => s.remoteHosts.find((h) => h.id === hostId)?.platform === 'linux');
   const submit = () => {
     const uri = remoteUri(hostId, value);
     if (!uri) return;
@@ -99,7 +100,7 @@ export function RemotePathInput({ hostId, onOpen }: { hostId: string; onOpen: (u
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
-        placeholder={t('remote.pathPlaceholder')}
+        placeholder={t(linux ? 'remote.pathPlaceholderLinux' : 'remote.pathPlaceholder')}
         className="flex-1 min-w-0 px-2.5 py-1.5 rounded border border-border-subtle bg-bg-secondary
           text-xs text-text-primary placeholder:text-text-tertiary outline-none focus:border-accent"
       />

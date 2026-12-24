@@ -5,27 +5,57 @@ import { useAgentStore } from '../stores/agentStore';
 
 export const LOCAL_ENV = 'local';
 
-/** 拼出远程项目 URI：ssh://<主机>/<远端路径>，路径为空返回空串 */
+/**
+ * 拼出远程项目 URI：ssh://<主机>/<远端路径>，路径为空返回空串。
+ * URI 里的路径不带开头的 `/`：`C:/a` 是 Windows 路径，`workspace/a` 表示 Linux 的 `/workspace/a`
+ * （规则与后端 remote.rs 的 native_path 一致）。
+ */
 export function remoteUri(hostId: string, remotePath: string): string {
   const cleaned = remotePath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
   return cleaned ? `ssh://${hostId}/${cleaned}` : '';
 }
 
-/** ssh://<主机>/C:/a/b → C:\a\b（远端 claude 看到的原生 Windows 路径）；非远程路径原样返回 */
+/** 是否以 Windows 盘符开头（C:、C:/、C:\） */
+function isDrivePath(p: string): boolean {
+  return /^[a-zA-Z]:([/\\]|$)/.test(p);
+}
+
+/**
+ * 远程 URI → 远端 claude 看到的原生路径：ssh://<主机>/C:/a/b → C:\a\b，
+ * ssh://<主机>/workspace/a → /workspace/a。非远程路径原样返回。
+ */
 export function remoteNativePath(uri: string): string {
   const match = uri.match(/^ssh:\/\/[^/]+\/(.+)$/);
-  return match ? match[1].replace(/\//g, '\\') : uri;
+  if (!match) return uri;
+  const p = match[1].replace(/^\/+/, '');
+  return isDrivePath(p) ? p.replace(/\//g, '\\') : `/${p}`;
+}
+
+/** 远程 URI 的主机 id；不是远程路径返回 undefined */
+export function remoteHostOf(uri: string): string | undefined {
+  return uri.match(/^ssh:\/\/([^/]+)\//)?.[1];
+}
+
+/** 远程主机是不是 Linux（按主机配置的 platform，没识别过的按 Windows 处理） */
+export function isLinuxHost(hostId: string | undefined): boolean {
+  if (!hostId) return false;
+  return useSessionStore.getState().remoteHosts.find((h) => h.id === hostId)?.platform === 'linux';
 }
 
 /**
  * 会话里点到的文件路径。当前处于远程项目（工作目录为 ssh://<主机>/...）时，
- * 远端 claude 给出的绝对路径（如 C:\x\y.ts）要转成 ssh://<主机>/C:/x/y.ts 走远程读取，
+ * 远端 claude 给出的绝对路径（如 C:\x\y.ts、Linux 上的 /workspace/y.ts）要转成 ssh:// 走远程读取，
  * 否则会被当成本机路径——读不到，或者读到本机上恰好同名的另一个文件。
+ * 以 / 开头的路径只在 Linux 主机上这样转：Windows 远端不会给出这种路径。
  */
 export function toSessionFilePath(path: string): string {
   if (path.startsWith('ssh://')) return path;
-  const host = (useSettingsStore.getState().workingDirectory || '').match(/^ssh:\/\/([^/]+)\//)?.[1];
-  if (host && /^[a-zA-Z]:[/\\]/.test(path)) return `ssh://${host}/${path.replace(/\\/g, '/')}`;
+  const host = remoteHostOf(useSettingsStore.getState().workingDirectory || '');
+  if (!host) return path;
+  if (/^[a-zA-Z]:[/\\]/.test(path)) return `ssh://${host}/${path.replace(/\\/g, '/')}`;
+  if (path.startsWith('/') && !path.startsWith('//') && isLinuxHost(host)) {
+    return `ssh://${host}/${path.replace(/^\/+/, '')}`;
+  }
   return path;
 }
 

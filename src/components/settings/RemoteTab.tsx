@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { bridge } from '../../lib/tauri-bridge';
-import type { RemoteHost, RemoteTestResult, RemoteConfig } from '../../lib/tauri-bridge';
+import type { RemoteHost, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform } from '../../lib/tauri-bridge';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore } from '../../stores/usageStore';
@@ -12,7 +12,18 @@ const INPUT_CLS = `w-full px-2.5 py-1.5 rounded border border-border-subtle bg-b
 const BTN_CLS = `px-2.5 py-1.5 rounded border border-border-subtle text-xs text-text-muted
   hover:bg-bg-secondary hover:text-text-primary transition-smooth disabled:opacity-50 disabled:cursor-not-allowed`;
 
-const EMPTY_FORM = { id: '', destination: '', port: '', identityFile: '' };
+const EMPTY_FORM = {
+  id: '',
+  destination: '',
+  port: '',
+  identityFile: '',
+  /** 空串表示交给测试连接自动识别 */
+  platform: '' as RemotePlatform | '',
+  network: 'auto' as RemoteNetwork,
+  proxyUrl: '',
+};
+
+const NETWORKS: RemoteNetwork[] = ['auto', 'transparent', 'fixed'];
 
 /** 切换到该主机（远程模式），在指定远端目录新建对话，并关闭设置面板 */
 function startRemoteDraft(hostId: string, remotePath: string) {
@@ -51,7 +62,11 @@ export function RemoteTab() {
     if (!form) return;
     const port = form.port.trim() ? Number(form.port) : null;
     if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
-      setFormError('端口无效');
+      setFormError(t('remote.portInvalid'));
+      return;
+    }
+    if (form.network === 'fixed' && !form.proxyUrl.trim()) {
+      setFormError(t('remote.proxyRequired'));
       return;
     }
     try {
@@ -60,6 +75,10 @@ export function RemoteTab() {
         destination: form.destination.trim(),
         port,
         identityFile: form.identityFile.trim() || null,
+        // 选“自动识别”时不传，后端保留测试连接识别出的结果
+        platform: form.platform || null,
+        network: form.network,
+        proxyUrl: form.network === 'fixed' ? form.proxyUrl.trim() : null,
       });
       if (editingId) {
         // 连接目标可能已换成另一台机器，之前的测试结果、配置和用量都不再可信
@@ -84,6 +103,9 @@ export function RemoteTab() {
       destination: host.destination,
       port: host.port ? String(host.port) : '',
       identityFile: host.identityFile ?? '',
+      platform: host.platform ?? '',
+      network: host.network ?? 'auto',
+      proxyUrl: host.proxyUrl ?? '',
     });
     setFormError('');
   };
@@ -106,6 +128,12 @@ export function RemoteTab() {
     try {
       const result = await bridge.testRemoteConnection(id);
       setTestResults((prev) => ({ ...prev, [id]: result }));
+      // 后端已把识别出的平台写回配置；平台变了要重新读主机列表和远程会话（之前按错误的平台读取会失败）
+      const before = hosts.find((h) => h.id === id)?.platform ?? 'windows';
+      if (result.platform && result.platform !== before) {
+        await loadHosts();
+        fetchRemoteSessions();
+      }
     } catch (e) {
       setTestResults((prev) => ({ ...prev, [id]: String(e) }));
     } finally {
@@ -185,6 +213,33 @@ export function RemoteTab() {
                 onChange={(e) => setForm({ ...form, identityFile: e.target.value })} />
             </label>
           </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-xs text-text-secondary">
+              {t('remote.platform')}
+              <select className={`${INPUT_CLS} mt-1`} value={form.platform}
+                onChange={(e) => setForm({ ...form, platform: e.target.value as RemotePlatform | '' })}>
+                <option value="">{t('remote.platform.auto')}</option>
+                <option value="windows">{t('remote.platform.windows')}</option>
+                <option value="linux">{t('remote.platform.linux')}</option>
+              </select>
+            </label>
+            <label className="block text-xs text-text-secondary">
+              {t('remote.network')}
+              <select className={`${INPUT_CLS} mt-1`} value={form.network}
+                onChange={(e) => setForm({ ...form, network: e.target.value as RemoteNetwork })}>
+                {NETWORKS.map((n) => <option key={n} value={n}>{t(`remote.network.${n}`)}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="text-[11px] text-text-tertiary">{t(`remote.network.${form.network}Hint`)}</div>
+          {form.network === 'fixed' && (
+            <label className="block text-xs text-text-secondary">
+              {t('remote.proxyUrl')}
+              <input className={`${INPUT_CLS} mt-1`} value={form.proxyUrl} spellCheck={false}
+                placeholder={t('remote.proxyUrlPlaceholder')}
+                onChange={(e) => setForm({ ...form, proxyUrl: e.target.value })} />
+            </label>
+          )}
           {formError && <div className="text-xs text-red-500">{formError}</div>}
           <div className="flex gap-2">
             <button className={BTN_CLS} onClick={handleSave}>{t('remote.save')}</button>
@@ -229,6 +284,16 @@ export function RemoteTab() {
                 <span className="ml-2 text-xs text-text-tertiary">
                   {host.destination}{host.port ? `:${host.port}` : ''}
                 </span>
+                {host.platform && (
+                  <span className="ml-2 px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
+                    {t(`remote.platform.${host.platform}`)}
+                  </span>
+                )}
+                {host.network && host.network !== 'auto' && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
+                    {t(`remote.network.${host.network}`)}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button className={BTN_CLS} disabled={testing === host.id} onClick={() => handleTest(host.id)}>
@@ -252,7 +317,8 @@ export function RemoteTab() {
             )}
 
             <div className="flex items-center gap-2">
-              <input className={INPUT_CLS} placeholder={t('remote.pathPlaceholder')}
+              <input className={INPUT_CLS}
+                placeholder={t(host.platform === 'linux' ? 'remote.pathPlaceholderLinux' : 'remote.pathPlaceholder')}
                 value={paths[host.id] || ''}
                 onChange={(e) => setPaths({ ...paths, [host.id]: e.target.value })} />
               <button className={`${BTN_CLS} whitespace-nowrap`} disabled={!(paths[host.id] || '').trim()}

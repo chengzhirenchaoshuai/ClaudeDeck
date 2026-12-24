@@ -153,6 +153,9 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
 
   const api = status ? apiVerdict(status.api, t) : null;
   const proxyOk = !!status?.proxyUrl && status.proxyReachable;
+  // 远程主机的网络方式为透明代理：不用代理，直接访问；Linux 主机没有 Windows 系统代理和防火墙这两项
+  const transparent = remote && status?.network === 'transparent';
+  const linux = remote && status?.platform === 'linux';
   const localUnused = !remote && !!status && !status.proxyUrl
     && (inRemoteEnv || (hasRemoteHosts && !status.programs.some((p) => p.kind === 'cli')));
 
@@ -175,32 +178,50 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
           <>
             <Row
               title={t('net.proxy')}
-              hint={status.proxyUrl ? `${status.proxyUrl}（${t(`net.source.${status.proxySource}`)}）` : t('net.proxyNone')}
+              hint={transparent
+                ? t('net.transparent')
+                : status.proxyUrl ? `${status.proxyUrl}（${t(`net.source.${status.proxySource}`)}）` : t('net.proxyNone')}
             >
-              {proxyOk
-                ? <Badge level="ok">{t('net.reachable')}</Badge>
-                : localUnused
-                  ? <Muted>{t('net.localUnused')}</Muted>
-                  : <Badge level={status.strict ? 'warn' : 'bad'}>
-                      {status.strict ? t('net.blockedStrict') : t('net.unreachableDirect')}
-                    </Badge>}
+              {transparent
+                ? <Muted>{t('net.source.transparent')}</Muted>
+                : proxyOk
+                  ? <Badge level="ok">{t('net.reachable')}</Badge>
+                  : localUnused
+                    ? <Muted>{t('net.localUnused')}</Muted>
+                    : <Badge level={status.strict ? 'warn' : 'bad'}>
+                        {status.strict ? t('net.blockedStrict') : t('net.unreachableDirect')}
+                      </Badge>}
             </Row>
-            <Row title={t('net.api')} hint={t('net.apiHint')}>
+            <Row
+              title={t(transparent ? 'net.apiDirect' : 'net.api')}
+              hint={t(transparent ? 'net.apiDirectHint' : 'net.apiHint')}
+            >
               {localUnused
                 ? <Muted>{t('net.notChecked')}</Muted>
                 : api && <Badge level={api.level}>{api.text}</Badge>}
             </Row>
-            <Row title={t('net.systemProxy')} hint={t('net.systemProxyHint')}>
-              <Muted>{status.systemProxy ?? t('net.off')}</Muted>
+            {transparent && (
+              <Row title={t('net.egress')} hint={t('net.egressHint')}>
+                <Muted>
+                  {status.egress
+                    ? [status.egress.ip, status.egress.city, status.egress.org].filter(Boolean).join(' · ')
+                    : t('net.egressUnknown')}
+                </Muted>
+              </Row>
+            )}
+            <Row title={t('net.systemProxy')} hint={linux ? undefined : t('net.systemProxyHint')}>
+              <Muted>{linux ? t('net.notApplicable') : status.systemProxy ?? t('net.off')}</Muted>
             </Row>
             <Row
               title={t('net.firewall')}
-              hint={status.firewallError ?? t(remote ? 'net.firewallRemoteHint' : 'net.firewallHint')}
-              below={status.programs.length > 0 && !(remote && status.firewallError)
+              hint={linux ? undefined : status.firewallError ?? t(remote ? 'net.firewallRemoteHint' : 'net.firewallHint')}
+              below={status.programs.length > 0 && !(remote && status.firewallError) && !linux
                 ? <ProgramList programs={status.programs} />
                 : undefined}
             >
-              {status.firewallEnabled === false
+              {linux
+                ? <Muted>{t('net.notApplicable')}</Muted>
+                : status.firewallEnabled === false
                 ? <Badge level="bad">{t('net.firewallOff')}</Badge>
                 : !remote
                   ? <RepairButton

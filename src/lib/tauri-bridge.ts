@@ -79,18 +79,33 @@ export interface TaskOutput {
   truncated: boolean;
 }
 
+/** 远端平台：测试连接时自动识别；旧配置没有这个字段，按 Windows 处理 */
+export type RemotePlatform = 'windows' | 'linux';
+
+/** 远端怎么上网：auto 探测并注入代理 / transparent 不注入任何代理变量 / fixed 用 proxyUrl */
+export type RemoteNetwork = 'auto' | 'transparent' | 'fixed';
+
 export interface RemoteHost {
   id: string;
   /** ssh 目标：~/.ssh/config 的 Host 别名，或 user@host */
   destination: string;
   port?: number | null;
   identityFile?: string | null;
+  /** 不传时后端保留原值 */
+  platform?: RemotePlatform | null;
+  /** 不传时后端保留原值（连同 proxyUrl） */
+  network?: RemoteNetwork | null;
+  proxyUrl?: string | null;
 }
 
 export interface RemoteTestResult {
   ok: boolean;
   claudeVersion: string;
   message: string;
+  /** 识别出的远端平台（SSH 没连上时没有） */
+  platform?: RemotePlatform;
+  /** Linux 远端的 PowerShell 7 版本，没装为 null */
+  pwshVersion?: string | null;
 }
 
 /** 远端 Claude 配置的只读快照（密钥已在后端脱敏） */
@@ -282,8 +297,11 @@ export interface GuardProgram {
 /** 网络与安全状态 */
 export interface NetGuardStatus {
   proxyUrl: string | null;
-  /** config：远程主机的 CLI 配置 settings.json（只有远端检测会返回） */
-  proxySource: 'setting' | 'config' | 'env' | 'probe' | 'none';
+  /**
+   * config：远程主机的 CLI 配置 settings.json；fixed：远程主机设置里指定；
+   * transparent：远程主机的网络方式为透明代理，不用代理（后三者只有远端检测会返回）
+   */
+  proxySource: 'setting' | 'config' | 'env' | 'probe' | 'none' | 'fixed' | 'transparent';
   proxyReachable: boolean;
   strict: boolean;
   /** Windows 系统代理，未开启为 null */
@@ -294,6 +312,11 @@ export interface NetGuardStatus {
   /** 经代理访问 Anthropic API 的结果；没有可用代理时不检测，为 null */
   api: { status: number | null; error: string | null; millis: number } | null;
   firewallError: string | null;
+  /** 以下只有远端检测会返回 */
+  platform?: RemotePlatform;
+  network?: RemoteNetwork;
+  /** transparent 模式下的出口 IP（ipinfo.io），查不到为 null */
+  egress?: { ip: string; city: string; org: string } | null;
 }
 
 export interface ConnectionTestResult {

@@ -18,6 +18,7 @@ const { useChatStore } = await import('../../stores/chatStore');
 const {
   LOCAL_ENV, isLocalSessionFile, remoteNativePath, remoteUri, startRemoteProject, switchEnv, toSessionFilePath,
 } = await import('../remote');
+const { buildResumeCommand } = await import('../resume-command');
 
 describe('remoteUri', () => {
   it('拼出 ssh://<主机>/<路径>，统一正斜杠并去掉开头多余的斜杠', () => {
@@ -38,6 +39,55 @@ describe('remoteNativePath', () => {
 
   it('本机路径原样返回', () => {
     expect(remoteNativePath('F:/AI/proj')).toBe('F:/AI/proj');
+  });
+
+  it('不以盘符开头的是 Linux 绝对路径：补回开头的 /，保持正斜杠（与后端 native_path 一致）', () => {
+    expect(remoteNativePath('ssh://gc/workspace/code/my proj')).toBe('/workspace/code/my proj');
+    // 兼容双斜杠写法
+    expect(remoteNativePath('ssh://gc//workspace/a')).toBe('/workspace/a');
+    // 第二个字符是冒号但不是盘符
+    expect(remoteNativePath('ssh://gc/a:b/x')).toBe('/a:b/x');
+  });
+
+  it('Linux 路径经 remoteUri 往返不变', () => {
+    expect(remoteUri('gc', '/workspace/code/proj')).toBe('ssh://gc/workspace/code/proj');
+    expect(remoteNativePath(remoteUri('gc', '/workspace/code/proj'))).toBe('/workspace/code/proj');
+  });
+});
+
+describe('Linux 主机的会话文件路径', () => {
+  beforeEach(() => {
+    useSessionStore.setState({
+      remoteHosts: [
+        { id: 'gc', destination: 'goldcage', platform: 'linux' },
+        { id: 'win-pc', destination: 'win-pc' },
+      ],
+    });
+  });
+  afterEach(() => {
+    useSessionStore.setState({ remoteHosts: [] });
+    useSettingsStore.setState({ workingDirectory: '' });
+  });
+
+  it('Linux 远程项目里，/ 开头的绝对路径转成该主机的 ssh:// 路径', () => {
+    useSettingsStore.setState({ workingDirectory: 'ssh://gc/workspace/code/p' });
+    expect(toSessionFilePath('/workspace/code/p/a.ts')).toBe('ssh://gc/workspace/code/p/a.ts');
+    expect(isLocalSessionFile('/etc/hosts')).toBe(false);
+    // UNC 路径不是 Linux 路径
+    expect(toSessionFilePath('//server/share/a')).toBe('//server/share/a');
+  });
+
+  it('Windows 远程项目里 / 开头的路径不转换（Windows 远端不会给出这种路径）', () => {
+    useSettingsStore.setState({ workingDirectory: 'ssh://win-pc/C:/p' });
+    expect(toSessionFilePath('/c/p/a.ts')).toBe('/c/p/a.ts');
+  });
+
+  it('在终端恢复的命令按平台给出语法', () => {
+    const session = { id: 'abc', path: '', projectDir: '', modifiedAt: 0, preview: '' };
+    expect(buildResumeCommand({ ...session, project: "ssh://gc/workspace/it's", host: 'gc' }))
+      .toBe("cd '/workspace/it'\\''s' && claude --resume abc");
+    expect(buildResumeCommand({ ...session, project: "ssh://win-pc/C:/O'Brien", host: 'win-pc' }))
+      .toBe("Set-Location -LiteralPath 'C:\\O''Brien'; claude --resume abc");
   });
 });
 

@@ -2,7 +2,7 @@
  * 会话消息里的文件路径：识别哪些行内代码是文件路径（渲染成可点击的文件链接），
  * 以及点击后实际要读取的路径。助手消息（MarkdownRenderer）和用户消息（UserMessage）共用。
  */
-import { toSessionFilePath } from './remote';
+import { isLinuxHost, remoteHostOf, toSessionFilePath } from './remote';
 
 /** 已知的代码 / 配置 / 文档类扩展名：相对路径和裸文件名只在扩展名属于这些时才算文件 */
 export const KNOWN_FILE_EXTENSIONS = new Set([
@@ -101,14 +101,14 @@ function normalizeSegments(path: string): string {
 
 /**
  * 点击文件链接时实际读取的路径：
- * - Git Bash 风格的 /f/AI/x 转成 F:/AI/x（本应用只在 Windows 上运行，远端也是 Windows）
+ * - Git Bash 风格的 /f/AI/x 转成 F:/AI/x（本机和 Windows 远端）；Linux 远端上 /f/x 就是真实路径，不转
  * - 相对路径拼到 base（项目目录，远程时为 ssh://主机/...）上
  * - 远程项目里的绝对路径转成 ssh://主机/...（toSessionFilePath）
  */
 export function resolveSessionPath(path: string, base: string): string {
   let p = path.replace(/\\/g, '/');
   const msys = p.match(/^\/([a-zA-Z])\/(.*)$/);
-  if (msys) p = `${msys[1].toUpperCase()}:/${msys[2]}`;
+  if (msys && !isLinuxHost(remoteHostOf(base))) p = `${msys[1].toUpperCase()}:/${msys[2]}`;
   const absolute = /^[a-zA-Z]:\//.test(p) || p.startsWith('/') || p.startsWith('ssh://');
   if (!absolute && base) p = `${base.replace(/\\/g, '/').replace(/\/+$/, '')}/${p}`;
   return toSessionFilePath(normalizeSegments(p));
