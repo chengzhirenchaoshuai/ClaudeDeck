@@ -5,6 +5,8 @@ import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { restorePendingFork } from '../../../lib/pending-fork';
 import { releaseStreamListener } from '../../../lib/stream-listeners';
 import { t } from '../../../lib/i18n';
+import { isRemotePath } from '../../../lib/tauri-bridge';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import { formatErrorForUser } from '../errors';
 import { commitPartialText, hasAssistantReplyForTurn } from '../buffer';
 import { type ProcessExitMessage } from '../../../lib/stream-message';
@@ -44,11 +46,13 @@ export function handleProcessExit(ctx: StreamContext, msg: ProcessExitMessage): 
       // lastStderrRef 只记录前台会话的 stderr；后台会话的 stderr 已逐行显示在聊天中
       if (isForeground && lastStderrRef.current) {
         const stderr = lastStderrRef.current;
+        // 前台标签页的工作目录就是这个会话的项目目录
+        const remote = isRemotePath(useSettingsStore.getState().workingDirectory);
         addMessage({
           id: generateMessageId(),
           role: 'system',
           type: 'text',
-          content: formatErrorForUser(`CLI error: ${stderr}`),
+          content: formatErrorForUser(`CLI error: ${stderr}`, remote),
           timestamp: Date.now(),
         });
       } else {

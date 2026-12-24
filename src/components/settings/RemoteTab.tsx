@@ -26,6 +26,30 @@ const EMPTY_FORM = {
 
 const NETWORKS: RemoteNetwork[] = ['auto', 'transparent', 'fixed'];
 
+type T = (key: string) => string;
+
+/** 测试连接成功的说明：平台、claude 版本，Linux 另说明 pwsh 情况 */
+function testOkText(r: RemoteTestResult, t: T): string {
+  const platform = t(`remote.platform.${r.platform ?? 'windows'}`);
+  let text = t('remote.testOk').replace('{platform}', platform).replace('{version}', r.claudeVersion);
+  if (r.platform === 'linux') {
+    // 两条词条开头自带分隔标点（中文全角、英文半角）
+    text += r.pwshVersion ? t('remote.testPwsh').replace('{version}', r.pwshVersion) : t('remote.testNoPwsh');
+  }
+  return text;
+}
+
+/** 测试连接失败：有远端原始报错就显示它（RemoteErrorText 会补上原因提示），没有时按类别说明 */
+function testFailText(r: RemoteTestResult, t: T): string {
+  if (r.message) return r.message;
+  switch (r.errorKind) {
+    case 'macos': return t('remote.testMacos');
+    case 'ssh': return t('remote.testSshFailed');
+    case 'noVersion': return t('remote.err.claudeMissing');
+    default: return t('remote.testExitCode').replace('{code}', String(r.exitCode ?? ''));
+  }
+}
+
 /** 切换到该主机（远程模式），在指定远端目录新建对话，并关闭设置面板 */
 function startRemoteDraft(hostId: string, remotePath: string) {
   startRemoteProject(hostId, remotePath);
@@ -310,13 +334,13 @@ export function RemoteTab() {
 
             {result && (typeof result !== 'string' && result.ok ? (
               <>
-                <div className="text-xs text-green-600">{result.message}</div>
+                <div className="text-xs text-green-600">{testOkText(result, t)}</div>
                 {result.loggedIn === false && (
                   <div className="text-xs text-amber-600">{t('remote.notLoggedIn')}</div>
                 )}
               </>
             ) : (
-              <RemoteErrorText raw={typeof result === 'string' ? result : result.message} />
+              <RemoteErrorText raw={typeof result === 'string' ? result : testFailText(result, t)} />
             ))}
             {remoteErrors[host.id] && <RemoteErrorText raw={remoteErrors[host.id]} />}
 

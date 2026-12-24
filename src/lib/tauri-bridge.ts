@@ -101,6 +101,10 @@ export interface RemoteHost {
 export interface RemoteTestResult {
   ok: boolean;
   claudeVersion: string;
+  /** 失败类别：ssh 自身出错 / 远端是 macOS / 远端命令失败 / 命令成功但没拿到 claude 版本 */
+  errorKind?: 'ssh' | 'macos' | 'exit' | 'noVersion' | null;
+  exitCode?: number;
+  /** 失败时远端原始的 stderr，可能为空；成功时为空 */
   message: string;
   /** 识别出的远端平台（SSH 没连上时没有） */
   platform?: RemotePlatform;

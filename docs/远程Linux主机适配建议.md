@@ -230,4 +230,37 @@ Windows 远端（`self`，本机自连）作为回归测试，GoldCage 作为新
 - [ ] 在远端桌面的终端里开一个 claude，ClaudeDeck 的远程会话列表能显示它正在运行
 - [ ] 在 GoldCage 里检查远程会话的 claude 进程环境：`cat /proc/<pid>/environ | tr '\0' '\n'`，**确认没有任何 `*_PROXY` 变量，也没有 `ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY` 等服务商变量**
 - [ ] 网络与安全页：GoldCage 显示"透明代理"和出口 IP，防火墙一项显示"不适用"；Windows 远端的显示和原来一样
-- [ ] `cargo test`、`cargo clippy`、`pnpm vitest run` 全部通过；`git ls-files --eol | grep w/crlf` 没有新增的 CRLF 文件
+- [x] `cargo test`、`cargo clippy`、`pnpm vitest run` 全部通过；`git ls-files --eol | grep w/crlf` 没有新增的 CRLF 文件
+
+## 八、实施进度（2026-12-24）
+
+### 8.1 已实现
+
+| 内容 | 提交 |
+|---|---|
+| CLAUDE.md 说明远端可以是 Linux（六.9） | `6f0ef7e` |
+| 平台字段与 `uname -s` 识别（3.1）、命令入口分平台（3.2）、Linux 用 sh 启动（3.3）、路径（3.5）、终端（3.6） | `8e758ed` |
+| 网络方式 auto / transparent / fixed（3.4），网络页显示透明代理与出口 IP | `8226ae6` |
+| 前端路径处理（3.8）、平台和网络方式下拉、卡片平台标签、`'端口无效'` 改走 i18n（四.1、四.5、四.8） | `75efc54` |
+| 错误提示（3.7）：设置页的测试结果与远端错误、网络页；测试连接检查 `claude auth status` 登录状态（4.4.5） | `01cf92e` |
+| 对话里远程会话启动失败也显示原因；测试连接结果改为结构化字段、文案由前端走 i18n；`auth status` 只在远端 ≥ 2.1.325 时调用 | 本次提交 |
+
+实现与文档的出入：
+
+- 登录状态只在远端截出 `loggedIn` 一项，邮箱等字段不传回本机。`auth status` 从 2.1.41 才有，2.1.325 之前有打断令牌刷新导致登出、留锁让下一个会话卡一分钟等问题（见 Claude Code CHANGELOG），所以低于 2.1.325 时不查，按"未知"处理；Linux 上另加 15 秒超时
+- 中文 Windows 远端的 PowerShell 报错经 ssh 传回后是 GBK 乱码，3.7 表里的中文报错实际匹配不到。改按不随语言变化的分类信息识别：`(claude:String) [], CommandNotFoundException`、`PathNotFound,...SetLocationCommand`。对话里只保留 stderr 最后一行，PowerShell 的最后一行是不带命令名的 `FullyQualifiedErrorId : CommandNotFoundException`，启动会话时把它当作缺 claude
+- 后台标签页的 stderr 仍逐行原样显示，没有加原因提示
+
+### 8.2 已验证（经 ssh 直接跑脚本，未经界面）
+
+- GoldCage：auto 模式启动 `claude --version`；严格模式没有代理时报错退出；单引号、中文、JSON 参数原样传到远端；端口探测注入代理；transparent 网络检测（API 401、出口 IP、防火墙为 null）；测试连接脚本输出 claude、pwsh 版本与登录状态；删除会话的前缀判断不会误删 `projects-evil`
+- self（Windows）：auto 网络检测与启动、transparent 启动、测试连接脚本与登录状态
+- 错误识别的单元测试用的是两台机器上实测得到的报错原文
+
+### 8.3 待界面实测
+
+第七节其余各条都还没有在开发版界面里走过，重点是：完整对话流程、关闭标签页后远端有没有残留进程、procStart 格式（六.10）、中文 Windows 远端的错误提示、远端 claude 进程环境里没有代理和服务商变量。
+
+### 8.4 未做
+
+第四节的 2（`ssh -G` 显示实际参数）、3（私钥选择按钮与保存时检查）、4（测试连接分步显示）、6（最近目录、新建对话前检查目录）、7（远程文件浏览）。

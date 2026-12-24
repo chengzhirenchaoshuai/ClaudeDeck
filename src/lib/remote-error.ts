@@ -37,11 +37,20 @@ const RULES: [RegExp, RemoteErrorKey][] = [
   [/can't cd|cd: [^\n]*(No such file or directory|Permission denied|Not a directory)|PathNotFound,Microsoft\.PowerShell\.Commands\.SetLocationCommand/i, 'remote.err.cdFailed'],
 ];
 
-/** 认得出原因时返回词条 key，否则返回 null */
-export function explainRemoteError(raw: string | null | undefined): RemoteErrorKey | null {
+/**
+ * 认得出原因时返回词条 key，否则返回 null。
+ * launch：报错来自启动远程会话。对话里只留了 stderr 的最后一行，PowerShell 报错的最后一行是
+ * 「FullyQualifiedErrorId : CommandNotFoundException」，不带命令名；启动脚本里只调用 claude 这一个外部命令，
+ * 这种情况就是远端找不到 claude。
+ */
+export function explainRemoteError(
+  raw: string | null | undefined,
+  opts: { launch?: boolean } = {},
+): RemoteErrorKey | null {
   if (!raw) return null;
   for (const [re, key] of RULES) {
     if (re.test(raw)) return key;
   }
+  if (opts.launch && /FullyQualifiedErrorId\s*:\s*CommandNotFoundException/.test(raw)) return 'remote.err.claudeMissing';
   return null;
 }

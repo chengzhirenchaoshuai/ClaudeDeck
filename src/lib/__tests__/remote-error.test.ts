@@ -32,6 +32,13 @@ describe('explainRemoteError', () => {
       .toBe('remote.err.cdFailed');
   });
 
+  it('启动会话时只剩最后一行的 PowerShell 报错', () => {
+    const last = '+ FullyQualifiedErrorId : CommandNotFoundException';
+    expect(explainRemoteError(last, { launch: true })).toBe('remote.err.claudeMissing');
+    // 不是启动会话时不知道是哪个命令，不下结论
+    expect(explainRemoteError(last)).toBeNull();
+  });
+
   it('认不出的报错返回 null', () => {
     expect(explainRemoteError('')).toBeNull();
     expect(explainRemoteError(undefined)).toBeNull();

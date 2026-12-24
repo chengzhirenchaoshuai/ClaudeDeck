@@ -2096,12 +2096,13 @@ pub async fn list_ssh_config_hosts() -> Result<Vec<String>, String> {
 /// 由 `uname -s` 的结果判断远端平台。只有正好是 `Linux` 才算 Linux；命令失败（cmd、PowerShell
 /// 都不认 uname）或输出 `MINGW64_NT-...`、`MSYS_NT-...`（远端 Windows 的 PATH 里有 Git 的 usr/bin）
 /// 都是 Windows；macOS 不支持。
-fn platform_from_uname(stdout: &str, code: i32) -> Result<&'static str, String> {
+/// Err 里是错误类别（见 `test_remote_connection` 的 errorKind），文案由前端按语言生成
+fn platform_from_uname(stdout: &str, code: i32) -> Result<&'static str, &'static str> {
     let name = stdout.lines().next().unwrap_or("").trim();
     if code == 0 && name == "Linux" {
         Ok("linux")
     } else if code == 0 && name == "Darwin" {
-        Err("远端是 macOS，暂不支持（远端只能是 Windows 或 Linux）".to_string())
+        Err("macos")
     } else {
         Ok("windows")
     }
@@ -2121,6 +2122,10 @@ fn set_host_platform(id: &str, platform: &str) -> Result<(), String> {
 
 /// 测试连接：验证 ssh 可达、认证通过，识别远端平台（结果写回主机配置），确认 claude 可用。
 /// Linux 远端另外检查 pwsh：没有它会话照样能用，只是会话列表等辅助功能不可用，不算失败。
+///
+/// 只返回结构化结果，界面文案由前端按语言生成：失败时 errorKind 为 `ssh`（ssh 自身出错）、
+/// `macos`（远端是 macOS，不支持）或 `exit`（远端命令失败，exitCode 为退出码），
+/// message 是远端原始的 stderr（可能为空）。
 #[tauri::command]
 pub async fn test_remote_connection(id: String) -> Result<Value, String> {
     let mut host = find_host(&id)?;
@@ -2128,33 +2133,46 @@ pub async fn test_remote_connection(id: String) -> Result<Value, String> {
     let (uname_out, uname_err, uname_code) = run_remote(&host, "uname -s", Duration::from_secs(30)).await?;
     // 255 是 ssh 自己的错误（连不上、认证失败），不是远端命令的退出码
     if uname_code == 255 {
-        let err = uname_err.trim();
         return Ok(json!({
             "ok": false,
             "claudeVersion": "",
-            "message": if err.is_empty() { "SSH 连接失败（退出码 255）".to_string() } else { err.to_string() },
+            "errorKind": "ssh",
+            "exitCode": 255,
+            "message": uname_err.trim(),
         }));
     }
     let platform = match platform_from_uname(&uname_out, uname_code) {
         Ok(p) => p,
-        Err(message) => return Ok(json!({ "ok": false, "claudeVersion": "", "message": message })),
+        Err(kind) => return Ok(json!({ "ok": false, "claudeVersion": "", "errorKind": kind, "message": "" })),
     };
     set_host_platform(&id, platform)?;
     host.platform = Some(platform.to_string());
 
-    // 各项结果按行带前缀输出，便于区分。登录状态取自 `claude auth status` 的 JSON，
+    // 各项结果按行带前缀输出，便于区分。登录状态取自 `claude auth status --json`，
     // 只在远端截出 loggedIn 一项，账号邮箱等其余字段不传回本机。
+    // auth status 从 2.1.41 才有，旧版会把 "auth status" 当成提示词；2.1.325 之前它还有几个副作用
+    // （中途退出打断令牌刷新导致登出、在 Console 账户上留锁让下一个会话卡一分钟，见 CHANGELOG），
+    // 所以远端版本低于 2.1.325 时不查，登录状态按未知处理。
     let (stdout, stderr, code) = if host.is_linux() {
-        // 和启动会话一样经 sh 执行
-        let script = "echo \"CLAUDE:$(claude --version)\"\n\
-            echo \"AUTH:$(claude auth status 2>/dev/null | grep -o '\"loggedIn\": *[a-z]*')\"\n\
-            if command -v pwsh >/dev/null 2>&1; then echo \"PWSH:$(pwsh -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')\"; fi\n";
+        // 和启动会话一样经 sh 执行；有 timeout 命令时给 auth status 限时 15 秒
+        let script = r#"v=$(claude --version)
+echo "CLAUDE:$v"
+if printf '%s\n' "$v" | awk -F. '{ exit !($1 > 2 || ($1 == 2 && ($2 > 1 || ($2 == 1 && $3 + 0 >= 325)))) }'; then
+  t=; if command -v timeout >/dev/null 2>&1; then t='timeout 15'; fi
+  echo "AUTH:$($t claude auth status --json 2>/dev/null | grep -o '"loggedIn": *[a-z]*')"
+fi
+if command -v pwsh >/dev/null 2>&1; then echo "PWSH:$(pwsh -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')"; fi
+"#;
         run_remote(&host, &encode_sh(script), Duration::from_secs(30)).await?
     } else {
         // 启动 claude 时显式调用 powershell -EncodedCommand，不依赖远端账户的默认 shell 是 cmd
         // 还是 PowerShell，这里也用同样的方式探测，结果才能真实反映实际能不能连上。
-        let script = "$v = & claude --version\n\"CLAUDE:$v\"\n\
-            try { $a = (& claude auth status 2>$null | Out-String) | ConvertFrom-Json; \"AUTH:loggedIn: $($a.loggedIn)\" } catch {}\n";
+        let script = r#"$v = & claude --version
+"CLAUDE:$v"
+if ("$v" -match '^\d+\.\d+\.\d+' -and [version]$Matches[0] -ge [version]'2.1.325') {
+  try { $a = (& claude auth status --json 2>$null | Out-String) | ConvertFrom-Json; "AUTH:loggedIn: $($a.loggedIn)" } catch {}
+}
+"#;
         run_remote(&host, &powershell_command(&host, script), Duration::from_secs(30)).await?
     };
     let field = |prefix: &str| stdout.lines().find_map(|l| l.trim().strip_prefix(prefix).map(|v| v.trim().to_string()));
@@ -2162,25 +2180,14 @@ pub async fn test_remote_connection(id: String) -> Result<Value, String> {
     let pwsh_version = if host.is_linux() { field("PWSH:").filter(|v| !v.is_empty()) } else { None };
     let logged_in = field("AUTH:").and_then(|v| parse_logged_in(&v));
     let ok = code == 0 && !version.is_empty();
-    let platform_label = if host.is_linux() { "Linux" } else { "Windows" };
-    let message = if ok {
-        let mut m = format!("连接成功（{}），远端 claude 版本：{}", platform_label, version);
-        if host.is_linux() {
-            match &pwsh_version {
-                Some(v) => m.push_str(&format!("；PowerShell {}", v)),
-                None => m.push_str("。远端没有安装 PowerShell 7（pwsh）：对话可以正常用，会话列表、用量统计等功能不可用"),
-            }
-        }
-        m
-    } else if !stderr.trim().is_empty() {
-        stderr.trim().to_string()
-    } else {
-        format!("连接失败（退出码 {}）", code)
-    };
+    // 退出码为 0 但没拿到版本：sh 脚本里 claude 找不到时 echo 照样成功
+    let error_kind = if ok { None } else if code == 0 { Some("noVersion") } else { Some("exit") };
     Ok(json!({
         "ok": ok,
         "claudeVersion": version,
-        "message": message,
+        "errorKind": error_kind,
+        "exitCode": code,
+        "message": if ok { "" } else { stderr.trim() },
         "platform": platform,
         "pwshVersion": pwsh_version,
         "loggedIn": logged_in,
@@ -2459,7 +2466,7 @@ mod tests {
         assert_eq!(platform_from_uname("", 1), Ok("windows"));
         assert_eq!(platform_from_uname("MINGW64_NT-10.0-19045\n", 0), Ok("windows"));
         assert_eq!(platform_from_uname("MSYS_NT-10.0\n", 0), Ok("windows"));
-        assert!(platform_from_uname("Darwin\n", 0).is_err());
+        assert_eq!(platform_from_uname("Darwin\n", 0), Err("macos"));
     }
 
     #[test]
