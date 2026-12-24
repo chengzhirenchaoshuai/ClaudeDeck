@@ -99,11 +99,21 @@ describe('buildTestSteps', () => {
     expect(buildTestSteps(okLinux, 'ERR:remote_timeout:30', t)[5])
       .toMatchObject({ level: 'bad', error: 'ERR:remote_timeout:30' });
 
-    const ok = buildTestSteps(okLinux, net({ status: 200, error: null, millis: 120 }, { ip: '1.2.3.4', city: 'Tokyo', org: 'AS1 X' }), t)[5];
+    // 203.0.113.0/24 是文档保留地址段
+    const ok = buildTestSteps(okLinux, net({ status: 200, error: null, millis: 120 }, { ip: '203.0.113.5', loc: 'KR' }), t)[5];
     expect(ok.level).toBe('ok');
-    expect(ok.detail).toBe('net.apiOk · net.egress: 1.2.3.4 · Tokyo · AS1 X');
+    expect(ok.detail).toBe('net.apiOk · net.egress: 203.0.113.5 · KR');
 
     expect(buildTestSteps(okLinux, net({ status: 403, error: null, millis: 80 }), t)[5].level).toBe('bad');
-    expect(buildTestSteps(okLinux, net(null), t)[5].level).toBe('warn');
+    expect(buildTestSteps(okLinux, net(null), t)[5]).toMatchObject({ level: 'warn', detail: 'net.apiSkipped' });
+  });
+
+  it('网络：没找到代理但有透明代理迹象时，提示改网络方式', () => {
+    const tun = { ...net(null), proxySource: 'none' as const, tunnel: { iface: 'tun0', process: null } };
+    expect(buildTestSteps(okLinux, tun, t)[5]).toMatchObject({ level: 'warn', detail: 'net.apiSkippedTunnel' });
+    // 有网卡时优先说网卡，只有进程时说进程
+    const fmt = (k: string) => (k === 'net.apiSkippedTunnel' ? '[{what}]' : k === 'net.tunnelIface' ? 'nic {name}' : 'proc {name}');
+    expect(buildTestSteps(okLinux, { ...tun, tunnel: { iface: 'tun0', process: 'sing-box' } }, fmt)[5].detail).toBe('[nic tun0]');
+    expect(buildTestSteps(okLinux, { ...tun, tunnel: { iface: null, process: 'verge-mihomo' } }, fmt)[5].detail).toBe('[proc verge-mihomo]');
   });
 });

@@ -1,7 +1,7 @@
 // 远程主机「测试连接」的分步结果：把后端返回的结构化结果拆成连接、平台、PowerShell、claude、登录、网络六步，
 // 每步给出 ✓ / ! / ✗。第一个失败的步骤带上原始报错（界面用 RemoteErrorText 显示，会补上原因提示）。
 import type { NetGuardStatus, RemoteTestResult } from '../../lib/tauri-bridge';
-import { apiVerdict } from './NetworkTab';
+import { apiVerdict, egressText } from './NetworkTab';
 
 type T = (key: string) => string;
 
@@ -100,9 +100,9 @@ export function buildTestSteps(
   } else if (typeof net === 'string') {
     steps.push({ key: 'network', level: 'bad', error: net });
   } else {
-    const verdict = apiVerdict(net.api, t);
+    const verdict = apiVerdict(net.api, t, net.tunnel);
     const egress = net.egress
-      ? ` · ${t('net.egress')}: ${[net.egress.ip, net.egress.city, net.egress.org].filter(Boolean).join(' · ')}`
+      ? ` · ${t('net.egress')}: ${egressText(net.egress)}`
       : '';
     steps.push({ key: 'network', level: verdict.level, detail: verdict.text + egress });
   }

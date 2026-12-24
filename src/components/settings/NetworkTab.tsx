@@ -21,14 +21,32 @@ function Muted({ children }: { children: ReactNode }) {
   return <span className="text-[12px] text-text-secondary">{children}</span>;
 }
 
-/** 把经代理访问 Anthropic 的结果翻译成结论（远程主机页的分步测试也用） */
-export function apiVerdict(api: NetGuardStatus['api'], t: T): { level: 'ok' | 'warn' | 'bad'; text: string } {
+/**
+ * 把经代理访问 Anthropic 的结果翻译成结论（远程主机页的分步测试也用）。
+ * 没有可用代理时不检测；远端有透明代理的迹象（tunnel）就提示改网络方式，而不是只说没有代理。
+ */
+export function apiVerdict(
+  api: NetGuardStatus['api'],
+  t: T,
+  tunnel?: NetGuardStatus['tunnel'],
+): { level: 'ok' | 'warn' | 'bad'; text: string } {
+  if (!api && tunnel) {
+    const what = tunnel.iface
+      ? t('net.tunnelIface').replace('{name}', tunnel.iface)
+      : t('net.tunnelProcess').replace('{name}', tunnel.process ?? '');
+    return { level: 'warn', text: t('net.apiSkippedTunnel').replace('{what}', what) };
+  }
   if (!api) return { level: 'warn', text: t('net.apiSkipped') };
   if (api.status === 403) return { level: 'bad', text: t('net.api403') };
   if (api.status !== null) {
     return { level: 'ok', text: t('net.apiOk').replace('{status}', String(api.status)).replace('{ms}', String(api.millis)) };
   }
   return { level: 'bad', text: `${t('net.apiFailed')}：${api.error ?? ''}` };
+}
+
+/** 出口 IP 和国家/地区代码，如 `1.2.3.4 · KR`（远程主机页的分步测试也用） */
+export function egressText(egress: NonNullable<NetGuardStatus['egress']>): string {
+  return [egress.ip, egress.loc].filter(Boolean).join(' · ');
 }
 
 /** 需要修复的程序：能拦截却没被拦截 */
@@ -153,7 +171,7 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
     return () => clearTimeout(timer);
   }, [refresh, recheckKey]);
 
-  const api = status ? apiVerdict(status.api, t) : null;
+  const api = status ? apiVerdict(status.api, t, status.tunnel) : null;
   const proxyOk = !!status?.proxyUrl && status.proxyReachable;
   // 远程主机的网络方式为透明代理：不用代理，直接访问；Linux 主机没有 Windows 系统代理和防火墙这两项
   const transparent = remote && status?.network === 'transparent';
@@ -204,11 +222,12 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
                 ? <Muted>{t('net.notChecked')}</Muted>
                 : api && <Badge level={api.level}>{api.text}</Badge>}
             </Row>
-            {transparent && (
-              <Row title={t('net.egress')} hint={t('net.egressHint')}>
+            {/* 透明代理总显示；经代理时查到了才显示（本机检测不查出口 IP） */}
+            {(transparent || status.egress) && (
+              <Row title={t('net.egress')} hint={t(transparent ? 'net.egressHint' : 'net.egressProxyHint')}>
                 <Muted>
                   {status.egress
-                    ? [status.egress.ip, status.egress.city, status.egress.org].filter(Boolean).join(' · ')
+                    ? egressText(status.egress)
                     : t('net.egressUnknown')}
                 </Muted>
               </Row>

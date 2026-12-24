@@ -343,8 +343,15 @@ if (-not $env:NO_PROXY) { $env:NO_PROXY = 'localhost,127.0.0.1,::1' }
 /// （Linux 上写 NUL 会在当前目录生成一个叫 NUL 的文件）。
 /// 防火墙、注册表系统代理两项只有 Windows 有，Linux 上脚本照样跑，取不到就返回空，由 `platform` 字段告诉前端不适用。
 ///
-/// transparent 模式没有代理，直接访问（网络由远端环境接管），另外查一次出口 IP（ipinfo.io），
-/// 方便看出走的是哪条线路。
+/// 出口 IP 和访问 Anthropic 走同一条路：transparent 直接访问（网络由远端环境接管），
+/// 其余经找到的代理（-x）；没有可用代理时两项都不查，不会直连暴露真实 IP。
+/// 出口 IP 取自 `api.anthropic.com/cdn-cgi/trace`（Cloudflare 返回的 `ip=`、`loc=`），不用 ipinfo.io 这类第三方：
+/// 代理多半按域名分流，只有 Anthropic 的域名走专线，查第三方可能按 DIRECT 规则直连出去，
+/// 既把真实 IP 暴露给第三方，查到的也不是 claude 实际走的线路。
+///
+/// auto 模式什么代理都没找到时（`$source -eq 'none'`），再看本机有没有透明代理的迹象：
+/// TUN 网卡（如 GoldCage 的 `tun0`，sing-box 跑在共享网络的另一个容器里，进程看不到）或代理程序进程。
+/// 只读网卡列表和进程名，不发外网请求；Tailscale、WireGuard 这类 VPN 网卡不算。
 const REMOTE_NET_STATUS: &str = r#"
 $api = $null
 $egress = $null
@@ -360,12 +367,22 @@ if ($reachable -or $direct) {
   if ($f.Count -ge 2) { $ms = [int](1000 * [double]::Parse($f[1], [Globalization.CultureInfo]::InvariantCulture)) }
   if ($f[0] -match '^[1-9]\d\d$') { $status = [int]$f[0] } else { $err = if ($f.Count -ge 3 -and $f[2]) { $f[2] } else { 'curl: ' + $LASTEXITCODE } }
   $api = [pscustomobject]@{ status = $status; error = $err; millis = $ms }
+  $tr = [string]((& __CURL__ -q -s --ssl-no-revoke --connect-timeout 8 --max-time 12 @px https://api.anthropic.com/cdn-cgi/trace) -join "`n")
+  if ($tr -match '(?m)^ip=(\S+)') {
+    $ip = $Matches[1]
+    $loc = if ($tr -match '(?m)^loc=(\S+)') { $Matches[1] } else { '' }
+    $egress = [pscustomobject]@{ ip = $ip; loc = $loc }
+  }
 }
-if ($direct) {
-  try {
-    $j = ([string]((& __CURL__ -q -s --ssl-no-revoke --connect-timeout 8 --max-time 12 https://ipinfo.io/json) -join '')) | ConvertFrom-Json
-    if ($j.ip) { $egress = [pscustomobject]@{ ip = [string]$j.ip; city = [string]$j.city; org = [string]$j.org } }
-  } catch {}
+$tunnel = $null
+if ($source -eq 'none') {
+  $nic = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
+    $_.OperationalStatus -eq 'Up' -and ($_.Name -match '^(u?tun\d*|meta|mihomo|clash|sing-?box)$' -or $_.Description -match 'wintun|sing-box|mihomo|clash|meta tunnel')
+  } | Select-Object -First 1
+  $proc = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(sing-box|clash|mihomo|verge-mihomo|xray|v2ray|tun2socks|hysteria)' } | Select-Object -First 1
+  if ($nic -or $proc) {
+    $tunnel = [pscustomobject]@{ iface = $(if ($nic) { [string]$nic.Name } else { $null }); process = $(if ($proc) { [string]$proc.ProcessName } else { $null }) }
+  }
 }
 $enabled = $null
 $fwError = $null
@@ -387,7 +404,7 @@ if ($cli) {
 $is = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
 $sys = $null
 if ($is.ProxyEnable -eq 1 -and $is.ProxyServer) { $sys = [string]$is.ProxyServer }
-Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy; proxySource = $source; proxyReachable = $reachable; systemProxy = $sys; firewallEnabled = $enabled; firewallError = $fwError; programs = @($programs); api = $api; egress = $egress }) -Depth 4 -Compress)
+Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy; proxySource = $source; proxyReachable = $reachable; systemProxy = $sys; firewallEnabled = $enabled; firewallError = $fwError; programs = @($programs); api = $api; egress = $egress; tunnel = $tunnel }) -Depth 4 -Compress)
 "#;
 
 /// 远端的网络与安全状态：代理、经代理访问 Anthropic、防火墙是否拦截远端 CLI。

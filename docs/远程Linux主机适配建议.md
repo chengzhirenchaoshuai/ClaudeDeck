@@ -113,7 +113,8 @@ GoldCage 容器的网络由 sing-box 在网络层**透明接管**：容器里不
 「网络与安全」页的远端检测（`REMOTE_NET_STATUS`）也要按平台分开：
 - Linux 上程序名用 `curl`（不是 `curl.exe`）。`--ssl-no-revoke` 是 Windows 证书组件专用的参数，已实测 Linux 版 curl（Debian 13）能接受它，不会报错，留着也行；`-o NUL` 要改成 `-o /dev/null`
 - 防火墙、注册表里的系统代理两项在 Linux 上显示"不适用"，不要显示成报错或"未开启"
-- `transparent` 模式下建议额外显示"出口 IP"：访问 `https://ipinfo.io/json`，取 `ip`、`city`、`org` 三个字段。这样能直接看出走的是机房 IP 还是住宅 IP
+- 显示"出口 IP"：最初的方案是在 `transparent` 模式下访问 `https://ipinfo.io/json`。后来改为向 `https://api.anthropic.com/cdn-cgi/trace` 查询（Cloudflare 返回 `ip=`、`loc=`），而且有可用代理时也经这个代理查。原因是代理多半按域名分流，只有 Anthropic 的域名走专线：查 ipinfo 这类第三方可能按 DIRECT 规则直连出去，既把真实 IP 暴露给第三方，查到的也不是 claude 实际走的线路。向 Anthropic 自己的域名查，走的分流规则和 claude 一样，对方本来就会看到这个地址。没有可用代理时不查（否则就是直连）
+- `auto` 模式什么代理都没找到时，再看远端有没有透明代理的迹象：TUN 网卡（名称如 `tun0`、`Meta`，或描述含 wintun、mihomo 等；Tailscale、WireGuard 不算），或 sing-box、mihomo、clash 等代理程序进程。有迹象就提示把网络方式改为 `transparent`（普通代理则改用 `fixed`）。只读网卡列表和进程名，不发外网请求。GoldCage 的 sing-box 跑在共享网络的另一个容器里，进程看不到，靠 `tun0` 网卡认出
 
 ### 3.5 路径相关
 
@@ -255,7 +256,9 @@ Windows 远端（`self`，本机自连）作为回归测试，GoldCage 作为新
 | 私钥「选择…」按钮、保存时检查私钥文件存在（四.3）；新建对话前检查远端目录、不存在时询问创建，记住每台主机最近 8 个目录（四.6） | `50063b3` |
 | 远程文件浏览（四.7）：确认 Linux 上经 pwsh 可用；文件树读取失败时显示原因；Linux 远端路径比较区分大小写；设置页去掉过时的"暂不支持" | `f846426` |
 | 链接是否存在的缓存在 Linux 远端也区分大小写，与文件树共用同一条路径比较规则 | `1fbea26` |
-| 收尾：测试连接丢弃过期结果；刷新后重新接上的进程 stderr 也有原因提示；切换语言后已显示的报错跟着变；私钥路径没改时保存不检查；实机测试改用环境变量指定主机 | 本次提交 |
+| 收尾：测试连接丢弃过期结果；刷新后重新接上的进程 stderr 也有原因提示；切换语言后已显示的报错跟着变；私钥路径没改时保存不检查；实机测试改用环境变量指定主机 | `da064aa` |
+| 首次识别出 Windows 后卡片显示平台标签 | `b0e0594` |
+| 网络检测：出口 IP 改向 api.anthropic.com 查询并经代理查；auto 没找到代理时识别 TUN 网卡和代理进程，提示改网络方式 | 本次提交 |
 
 实现与文档的出入：
 

@@ -361,8 +361,13 @@ export interface NetGuardStatus {
   /** 以下只有远端检测会返回 */
   platform?: RemotePlatform;
   network?: RemoteNetwork;
-  /** transparent 模式下的出口 IP（ipinfo.io），查不到为 null */
-  egress?: { ip: string; city: string; org: string } | null;
+  /**
+   * Anthropic 看到的出口 IP 和国家/地区代码（api.anthropic.com/cdn-cgi/trace）：transparent 直接查，
+   * 其余经可用的代理查；没有可用代理或查不到为 null
+   */
+  egress?: { ip: string; loc: string } | null;
+  /** auto 模式没找到代理时，远端透明代理的迹象（TUN 网卡名、代理程序进程名）；没有迹象为 null */
+  tunnel?: { iface: string | null; process: string | null } | null;
 }
 
 export interface ConnectionTestResult {
