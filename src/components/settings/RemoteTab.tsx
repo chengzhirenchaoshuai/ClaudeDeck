@@ -185,7 +185,8 @@ export function RemoteTab() {
       if (testRuns.current[id] !== run) return;
       setTestResults((prev) => ({ ...prev, [id]: result }));
       // 后端已把识别出的平台写回配置；平台变了要重新读主机列表和远程会话（之前按错误的平台读取会失败）
-      const before = hosts.find((h) => h.id === id)?.platform ?? 'windows';
+      // 没识别过的主机平台为空：识别出 windows 也要重新读，卡片才会显示平台标签
+      const before = hosts.find((h) => h.id === id)?.platform;
       if (result.platform && result.platform !== before) {
         await loadHosts();
         fetchRemoteSessions();
