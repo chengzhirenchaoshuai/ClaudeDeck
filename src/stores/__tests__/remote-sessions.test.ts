@@ -82,6 +82,32 @@ describe('fetchRemoteSessions', () => {
     expect(useSessionStore.getState().isRemoteLoading).toBe(false);
   });
 
+  it('主机列表先写进 remoteHosts，不等经 ssh 读会话；读会话前出错也照样有主机列表', async () => {
+    useSessionStore.setState({ remoteHosts: [] });
+    vi.spyOn(bridge, 'listRemoteHosts').mockResolvedValue([hostCfg('a'), hostCfg('b')]);
+    // 读会话一直挂着，直到手动放行（每台主机各一次）
+    const waiting: (() => void)[] = [];
+    vi.spyOn(bridge, 'listRemoteSessions').mockImplementation(
+      () => new Promise((resolve) => { waiting.push(() => resolve([])); }),
+    );
+
+    const pending = useSessionStore.getState().fetchRemoteSessions();
+    await vi.waitFor(() => expect(useSessionStore.getState().remoteHosts.map((h) => h.id)).toEqual(['a', 'b']));
+    await vi.waitFor(() => expect(waiting.length).toBe(2));
+    waiting.forEach((release) => release());
+    await pending;
+
+    // 补推改名时出错（整个流程进了 catch），主机列表也已经有了
+    const original = useSessionStore.getState().flushPendingRemoteNames;
+    useSessionStore.setState({ remoteHosts: [], flushPendingRemoteNames: () => Promise.reject(new Error('boom')) });
+    try {
+      await useSessionStore.getState().fetchRemoteSessions();
+      expect(useSessionStore.getState().remoteHosts.map((h) => h.id)).toEqual(['a', 'b']);
+    } finally {
+      useSessionStore.setState({ flushPendingRemoteNames: original });
+    }
+  });
+
   it('一台主机连不上：记下错误，其他主机的会话照常列出', async () => {
     vi.spyOn(bridge, 'listRemoteHosts').mockResolvedValue([hostCfg('a'), hostCfg('b')]);
     vi.spyOn(bridge, 'listRemoteSessions').mockImplementation(async (hostId: string) => {

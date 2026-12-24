@@ -99,7 +99,8 @@ export function RemoteTab() {
   const fetchRemoteSessions = useSessionStore((s) => s.fetchRemoteSessions);
 
   const loadHosts = useCallback(async () => {
-    setHosts(await bridge.listRemoteHosts().catch(() => []));
+    // 经 store 读取，网络页、环境切换等处的主机列表随之更新
+    setHosts(await useSessionStore.getState().loadRemoteHosts().catch(() => []));
   }, []);
 
   useEffect(() => {

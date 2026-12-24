@@ -293,6 +293,10 @@ export function NetworkTab() {
   };
 
   const remoteHosts = useSessionStore((st) => st.remoteHosts);
+  // 启动时的远程会话列表还没读完时 remoteHosts 可能还空着，打开页面时直接读一次主机配置（不连 ssh）
+  useEffect(() => {
+    useSessionStore.getState().loadRemoteHosts().catch(() => {});
+  }, []);
   const activeEnv = useSettingsStore((st) => st.activeEnv);
   const isRemote = remoteHosts.some((h) => h.id === activeEnv);
   // 当前所在的远程主机排在最前

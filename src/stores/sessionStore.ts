@@ -250,6 +250,11 @@ interface SessionState {
   searchSessionContent: (query: string) => Promise<void>;
   /** Clear content search results */
   clearContentSearch: () => void;
+  /**
+   * 只读本机的主机配置并写进 remoteHosts（不连 ssh，很快）。网络页、环境切换等只要主机列表的地方
+   * 不必等 fetchRemoteSessions 把会话经 ssh 读完；设置里增删改主机后也调用它同步
+   */
+  loadRemoteHosts: () => Promise<RemoteHost[]>;
   /** 读取所有已配置远程主机的会话（经 ssh，较慢，需手动或在启动时调用） */
   fetchRemoteSessions: () => Promise<void>;
   /** 远程会话列表还空着时，先用上次成功读取的本地缓存填上（不连 ssh，启动时调用） */
@@ -378,12 +383,19 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     }
   },
 
+  loadRemoteHosts: async () => {
+    const hosts = await bridge.listRemoteHosts();
+    set({ remoteHosts: hosts });
+    return hosts;
+  },
+
   fetchRemoteSessions: async () => {
     set({ isRemoteLoading: true });
     try {
+      // 主机列表先写进去，不等后面经 ssh 读会话
+      const hosts = await get().loadRemoteHosts();
       // 先显示上次的缓存：ssh 读取较慢，主机连不上时也不至于一片空白
       await get().loadCachedRemoteSessions();
-      const hosts = await bridge.listRemoteHosts();
       // 当前所处的远程主机已被删除时，退回本地模式
       const { activeEnv, setActiveEnv } = useSettingsStore.getState();
       if (activeEnv !== 'local' && !hosts.some((h) => h.id === activeEnv)) {
