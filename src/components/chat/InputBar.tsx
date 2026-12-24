@@ -190,6 +190,13 @@ export function InputBar() {
   }, []);
   // 保持 ref 同步，handleStreamMessage 里的自动重试经它调用
   handleStderrLineRef.current = handleStderrLine;
+  // 刷新后重新接上的进程的 stderr 也走这里（见 stream-listeners.ts 的 dispatchStderrLine）
+  useEffect(() => {
+    window.__claudeStderrHandler = handleStderrLine;
+    return () => {
+      if (window.__claudeStderrHandler === handleStderrLine) delete window.__claudeStderrHandler;
+    };
+  }, [handleStderrLine]);
 
   // --- 发送（三个阶段的实现见 submit-message.ts）---
   const handleSubmit = useCallback(async () => {

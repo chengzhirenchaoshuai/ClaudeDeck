@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { firstBackendErrorText, localizeBackendError } from '../backend-error';
-import { t } from '../i18n';
+import { t, translate } from '../i18n';
+import { useSettingsStore } from '../../stores/settingsStore';
 
 describe('localizeBackendError', () => {
   it('错误码换成当前语言的文案并代入参数', () => {
@@ -30,6 +31,25 @@ describe('localizeBackendError', () => {
     expect(localizeBackendError('ERR:no_such_code:1')).toBe('ERR:no_such_code:1');
     expect(localizeBackendError('ssh: connect to host x port 22: Connection refused'))
       .toBe('ssh: connect to host x port 22: Connection refused');
+  });
+
+  it('已经翻译过的报错，切换语言后再调用会按新语言重翻', () => {
+    const store = useSettingsStore.getState();
+    const before = store.locale;
+    try {
+      store.setLocale('zh');
+      const zh = localizeBackendError('ERR:remote_timeout:30: detail');
+      expect(zh).toContain(translate('zh', 'backendErr.remote_timeout').replace('{0}', '30'));
+      useSettingsStore.getState().setLocale('en');
+      const en = localizeBackendError(zh);
+      expect(en).toBe(`${translate('en', 'backendErr.remote_timeout').replace('{0}', '30')}: detail`);
+      // 再切回来也行；同一段译文反复翻译结果不变
+      useSettingsStore.getState().setLocale('zh');
+      expect(localizeBackendError(en)).toBe(zh);
+      expect(localizeBackendError(zh)).toBe(zh);
+    } finally {
+      useSettingsStore.getState().setLocale(before);
+    }
   });
 
   it('firstBackendErrorText 只取错误码本身的译文', () => {

@@ -5,6 +5,7 @@ import { bridge, type NetGuardStatus } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
 import { Row, Section, Toggle } from './GeneralTab';
 import { RemoteErrorText } from './RemoteErrorText';
+import { localizeBackendError } from '../../lib/backend-error';
 
 type T = ReturnType<typeof useT>;
 
@@ -175,7 +176,7 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
       <div className="rounded-xl border border-border-subtle px-4 divide-y divide-border-subtle">
         {error && (remote
           ? <RemoteErrorText raw={error} className="py-3 text-[12px]" />
-          : <div className="py-3 text-[12px] text-red-500 break-words">{error}</div>)}
+          : <div className="py-3 text-[12px] text-red-500 break-words">{localizeBackendError(error)}</div>)}
         {!status && !error && <div className="py-3 text-[12px] text-text-tertiary">{t('net.checking')}</div>}
         {status && (
           <>
@@ -217,7 +218,11 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
             </Row>
             <Row
               title={t('net.firewall')}
-              hint={linux ? undefined : status.firewallError ?? t(remote ? 'net.firewallRemoteHint' : 'net.firewallHint')}
+              hint={linux
+                ? undefined
+                : status.firewallError
+                  ? localizeBackendError(status.firewallError)
+                  : t(remote ? 'net.firewallRemoteHint' : 'net.firewallHint')}
               below={status.programs.length > 0 && !(remote && status.firewallError) && !linux
                 ? <ProgramList programs={status.programs} />
                 : undefined}

@@ -16,6 +16,8 @@ declare global {
     __claudeStreamHandler?: (msg: StreamMessage) => void;
     /** InputBar 挂载前收到的流消息，挂载后补处理 */
     __claudeStreamQueue?: StreamMessage[];
+    /** InputBar 挂载后提供的 stderr 行处理函数 */
+    __claudeStderrHandler?: (line: string, stdinId: string) => void;
     /** 已记录过首个事件日志的 stdinId */
     __tcFirstEventLogged?: Record<string, boolean>;
   }
@@ -54,4 +56,14 @@ export function dispatchToStreamHandler(msg: StreamMessage): void {
     for (const queued of queue.splice(0)) handler(queued);
   }
   handler(msg);
+}
+
+/**
+ * 把 stderr 行交给 InputBar 的处理函数（后台标签页逐行显示、远程会话补原因提示、前台记下最后一行）。
+ * 用于刷新后重新接上的进程；InputBar 还没挂载时只写控制台。
+ */
+export function dispatchStderrLine(stdinId: string, line: string): void {
+  const handler = window.__claudeStderrHandler;
+  if (handler) handler(line, stdinId);
+  else console.warn('[ClaudeDeck:stderr]', stdinId, line);
 }

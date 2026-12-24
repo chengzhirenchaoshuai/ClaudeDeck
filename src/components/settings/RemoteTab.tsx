@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { bridge } from '../../lib/tauri-bridge';
 import { getHomeDirOnce } from '../../lib/home-dir';
@@ -76,13 +76,15 @@ export function RemoteTab() {
   const [hosts, setHosts] = useState<RemoteHost[]>([]);
   const [sshAliases, setSshAliases] = useState<string[]>([]);
   const [form, setForm] = useState<typeof EMPTY_FORM | null>(null);
-  const [formError, setFormError] = useState('');
+  // 表单报错：界面校验存词条 key，后端报错存原文，渲染时按当前语言显示
+  const [formError, setFormError] = useState<{ key: string } | { raw: string } | null>(null);
   // 正在编辑的主机 id；为空表示新增。名称不可改，因为它是 ssh://<名称>/... 会话路径的一部分
   const [editingId, setEditingId] = useState<string | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, RemoteTestResult | string>>({});
   // 测试连接里「网络」一步的结果：没有键表示还在检测，字符串表示检测失败
   const [netResults, setNetResults] = useState<Record<string, NetGuardStatus | string>>({});
+  const testRuns = useRef<Record<string, number>>({});
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [configs, setConfigs] = useState<Record<string, RemoteConfig | string>>({});
   const [readingConfig, setReadingConfig] = useState<string | null>(null);
@@ -108,11 +110,11 @@ export function RemoteTab() {
     if (!form) return;
     const port = form.port.trim() ? Number(form.port) : null;
     if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
-      setFormError(t('remote.portInvalid'));
+      setFormError({ key: 'remote.portInvalid' });
       return;
     }
     if (form.network === 'fixed' && !form.proxyUrl.trim()) {
-      setFormError(t('remote.proxyRequired'));
+      setFormError({ key: 'remote.proxyRequired' });
       return;
     }
     try {
@@ -130,16 +132,17 @@ export function RemoteTab() {
         // 连接目标可能已换成另一台机器，之前的测试结果、配置和用量都不再可信
         setTestResults((prev) => { const next = { ...prev }; delete next[editingId]; return next; });
         setNetResults((prev) => { const next = { ...prev }; delete next[editingId]; return next; });
+        testRuns.current[editingId] = (testRuns.current[editingId] ?? 0) + 1;
         setConfigs((prev) => { const next = { ...prev }; delete next[editingId]; return next; });
         useUsageStore.getState().clearRemote(editingId);
       }
       setForm(null);
       setEditingId(null);
-      setFormError('');
+      setFormError(null);
       await loadHosts();
       fetchRemoteSessions();
     } catch (e) {
-      setFormError(String(e));
+      setFormError({ raw: String(e) });
     }
   };
 
@@ -154,13 +157,13 @@ export function RemoteTab() {
       network: host.network ?? 'auto',
       proxyUrl: host.proxyUrl ?? '',
     });
-    setFormError('');
+    setFormError(null);
   };
 
   const cancelForm = () => {
     setForm(null);
     setEditingId(null);
-    setFormError('');
+    setFormError(null);
   };
 
   const handleDelete = async (id: string) => {
@@ -172,11 +175,14 @@ export function RemoteTab() {
   };
 
   const handleTest = async (id: string) => {
+    // 每次测试编号加一；网络检测较慢，结果回来时编号已变（又测了一次或改了主机）就丢弃
+    const run = (testRuns.current[id] = (testRuns.current[id] ?? 0) + 1);
     setTesting(id);
     setNetResults((prev) => { const next = { ...prev }; delete next[id]; return next; });
     let result: RemoteTestResult;
     try {
       result = await bridge.testRemoteConnection(id);
+      if (testRuns.current[id] !== run) return;
       setTestResults((prev) => ({ ...prev, [id]: result }));
       // 后端已把识别出的平台写回配置；平台变了要重新读主机列表和远程会话（之前按错误的平台读取会失败）
       const before = hosts.find((h) => h.id === id)?.platform ?? 'windows';
@@ -185,14 +191,16 @@ export function RemoteTab() {
         fetchRemoteSessions();
       }
     } catch (e) {
-      setTestResults((prev) => ({ ...prev, [id]: String(e) }));
+      if (testRuns.current[id] === run) setTestResults((prev) => ({ ...prev, [id]: String(e) }));
       return;
     } finally {
-      setTesting(null);
+      // 只结束自己这一次的「测试中」状态，别的主机正在测时不清掉
+      setTesting((cur) => (cur === id ? null : cur));
     }
     // 前面各步都通过后，再按主机的网络方式检测能否访问 Anthropic
     if (!result.ok) return;
     const net = await bridge.getRemoteNetStatus(id).catch((e) => String(e));
+    if (testRuns.current[id] !== run) return;
     setNetResults((prev) => ({ ...prev, [id]: net }));
   };
 
@@ -345,7 +353,9 @@ export function RemoteTab() {
                 onChange={(e) => setForm({ ...form, proxyUrl: e.target.value })} />
             </label>
           )}
-          {formError && <div className="text-xs text-red-500">{formError}</div>}
+          {formError && ('key' in formError
+            ? <div className="text-xs text-red-500">{t(formError.key)}</div>
+            : <RemoteErrorText raw={formError.raw} />)}
           <div className="flex gap-2">
             <button className={BTN_CLS} onClick={handleSave}>{t('remote.save')}</button>
             <button className={BTN_CLS} onClick={cancelForm}>{t('remote.cancel')}</button>
@@ -361,7 +371,7 @@ export function RemoteTab() {
       </div>
 
       <div className="flex items-center gap-2">
-        <button className={BTN_CLS} onClick={() => { setEditingId(null); setForm({ ...EMPTY_FORM }); setFormError(''); }}>
+        <button className={BTN_CLS} onClick={() => { setEditingId(null); setForm({ ...EMPTY_FORM }); setFormError(null); }}>
           {t('remote.add')}
         </button>
         <button className={BTN_CLS} disabled={isRemoteLoading} onClick={() => fetchRemoteSessions()}>
@@ -443,7 +453,7 @@ export function RemoteTab() {
             <div className="text-[11px] text-text-tertiary">{t('remote.notSupportedFiles')}</div>
 
             {config && (typeof config === 'string'
-              ? <div className="text-xs text-red-500">{config}</div>
+              ? <RemoteErrorText raw={config} />
               : renderConfig(config))}
           </div>
         );

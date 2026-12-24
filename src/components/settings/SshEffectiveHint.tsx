@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { bridge } from '../../lib/tauri-bridge';
 import type { SshEffective } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
+import { localizeBackendError } from '../../lib/backend-error';
 
 export interface EffectiveSummary {
   /** user@host:port（表单里填了端口时以表单为准，ssh 的 -p 会覆盖配置） */
@@ -55,7 +56,7 @@ export function SshEffectiveHint({ destination, port, identityFile }: {
 
   if (!eff) return null;
   if (typeof eff === 'string') {
-    return <div className="mt-1 text-[11px] text-red-500 break-all">{eff}</div>;
+    return <div className="mt-1 text-[11px] text-red-500 break-all">{localizeBackendError(eff)}</div>;
   }
   const s = summarizeEffective(eff, port, identityFile);
   return (

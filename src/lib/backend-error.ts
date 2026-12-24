@@ -15,16 +15,36 @@ function lookup(key: string): string | null {
   return text === key ? null : text;
 }
 
+/**
+ * 译文 → 原文。报错在出现时就翻译了（invoke 抛出的就是译文），界面切换语言后，
+ * 渲染时再调用一次 localizeBackendError 即可按新语言重翻。只留最近的若干条，够界面上同时显示的报错用。
+ */
+const rawByText = new Map<string, string>();
+const RAW_CACHE_MAX = 300;
+
+function remember(text: string, raw: string): void {
+  rawByText.delete(text);
+  rawByText.set(text, raw);
+  if (rawByText.size > RAW_CACHE_MAX) rawByText.delete(rawByText.keys().next().value as string);
+}
+
+/**
+ * 翻译报错里的错误码。传入的若是之前翻译出的译文，按当前语言从原文重新翻译，
+ * 所以界面渲染报错时调用它，切换语言后已显示的报错也会跟着变。
+ */
 export function localizeBackendError(message: string): string {
-  return message.replace(ERR_CODE_RE, (whole, code: string, rawArgs: string) => {
+  const raw = rawByText.get(message) ?? message;
+  const text = raw.replace(ERR_CODE_RE, (whole, code: string, rawArgs: string) => {
     const template = lookup(`backendErr.${code}`);
     if (!template) return whole;
     const args = rawArgs ? rawArgs.slice(1).split(':') : [];
     return args.reduce(
-      (text, arg, i) => text.split(`{${i}}`).join(lookup(`backendErr.res.${arg}`) ?? arg),
+      (out, arg, i) => out.split(`{${i}}`).join(lookup(`backendErr.res.${arg}`) ?? arg),
       template,
     );
   });
+  if (text !== raw) remember(text, raw);
+  return text;
 }
 
 /** 文本里第一个认得出的错误码的译文（不含前后其他文字）；没有时返回 null */

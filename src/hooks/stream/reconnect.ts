@@ -5,7 +5,8 @@ import { useChatStore, pickProcessMeta, type ProcessMeta } from '../../stores/ch
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { bridge } from '../../lib/tauri-bridge';
-import { dispatchToStreamHandler } from '../../lib/stream-listeners';
+import { dispatchStderrLine, dispatchToStreamHandler } from '../../lib/stream-listeners';
+import { forgetRemoteStdin } from '../../lib/remote-stdin';
 import { registerSessionListeners } from '../../components/chat/session-launch';
 import { loadClaudeUuid, loadTokenState } from './token-state';
 
@@ -82,6 +83,7 @@ export async function reconnectSessions(
     if (!tabId) {
       console.log('[ClaudeDeck:cleanup] killing orphaned process:', stdinId);
       bridge.killSession(stdinId).catch(() => {});
+      forgetRemoteStdin(stdinId);
       continue;
     }
     const running = wasRunning.has(tabId);
@@ -116,7 +118,8 @@ export async function reconnectSessions(
       stdinId,
       () => tabId,
       dispatchToStreamHandler,
-      (line) => console.warn('[ClaudeDeck:reconnect] stderr:', stdinId, line),
+      // 与正常启动的进程同样处理：后台标签页显示在对话里，远程会话补原因提示
+      (line) => dispatchStderrLine(stdinId, line),
     );
   }
 }

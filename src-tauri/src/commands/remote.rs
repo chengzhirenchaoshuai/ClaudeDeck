@@ -2086,6 +2086,15 @@ pub async fn list_remote_hosts() -> Result<Vec<RemoteHost>, String> {
     load_hosts()
 }
 
+/// 保存时要检查是否存在的私钥路径：新主机填了私钥，或已有主机改了私钥路径时返回它
+fn identity_to_check<'a>(saved: &[RemoteHost], host: &'a RemoteHost) -> Option<&'a str> {
+    let f = host.identity_file.as_deref()?;
+    let unchanged = saved
+        .iter()
+        .any(|h| h.id == host.id && h.identity_file.as_deref().map(str::trim) == Some(f));
+    (!unchanged).then_some(f)
+}
+
 /// 新增或更新（按 id）一个远程主机。
 /// 前端没传平台时保留原来的识别结果，否则编辑一次主机就会把它清掉。
 #[tauri::command]
@@ -2103,13 +2112,14 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
     }
     host.proxy_url = host.proxy_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     host.identity_file = host.identity_file.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
-    // 私钥文件不存在时 ssh 只会警告后改用别的私钥，报错会很费解，保存时就拦下
-    if let Some(f) = &host.identity_file {
+    let mut hosts = load_hosts()?;
+    // 私钥文件不存在时 ssh 只会警告后改用别的私钥，报错会很费解，保存时就拦下。
+    // 只检查新填或改过的路径：私钥暂时不在（如在移动硬盘上）时，不妨碍改这台主机的其他设置
+    if let Some(f) = identity_to_check(&hosts, &host) {
         if !expand_home(f, dirs::home_dir().as_deref()).is_file() {
             return Err(err_detail(err_code!("identity_not_found"), f));
         }
     }
-    let mut hosts = load_hosts()?;
     match hosts.iter_mut().find(|h| h.id == host.id) {
         Some(existing) => {
             if host.platform.is_none() {
@@ -2757,14 +2767,20 @@ mod tests {
         assert!(validate_host(&host("h", "   ")).is_err());
     }
 
-    /// 实机测试：需要本机 ssh 配置里有 goldcage（Linux + pwsh），并预先建好 /tmp/cd-tree-test。
-    /// 手动运行：cargo test goldcage_files -- --ignored --nocapture
+    /// 实机测试：读远端 Linux 主机（需装 pwsh）上的文件树和文件，结果打印出来人工核对。
+    /// 连接目标由环境变量 CLAUDEDECK_TEST_LINUX_HOST 指定（ssh 别名或 user@host），并预先在远端建好
+    /// /tmp/cd-tree-test（含 中文目录/说明.md、src/、big.bin 等）。手动运行：
+    /// CLAUDEDECK_TEST_LINUX_HOST=<别名> cargo test linux_remote_files -- --ignored --nocapture
     #[tokio::test]
     #[ignore]
-    async fn goldcage_files() {
+    async fn linux_remote_files() {
+        let Ok(dest) = std::env::var("CLAUDEDECK_TEST_LINUX_HOST") else {
+            println!("未设置 CLAUDEDECK_TEST_LINUX_HOST，跳过");
+            return;
+        };
         let host = RemoteHost {
-            id: "gc".into(),
-            destination: "goldcage".into(),
+            id: "t".into(),
+            destination: dest,
             platform: Some("linux".into()),
             ..Default::default()
         };
@@ -2789,6 +2805,26 @@ mod tests {
         // Windows 走 PowerShell
         let win = RemoteHost { id: "w".into(), destination: "w".into(), ..Default::default() };
         assert!(remote_dir_command(&win, r"C:\a", true).starts_with("powershell -NoProfile"));
+    }
+
+    #[test]
+    fn identity_check_only_when_changed() {
+        let saved = vec![RemoteHost {
+            id: "a".into(),
+            identity_file: Some(" ~/.ssh/old ".into()),
+            ..Default::default()
+        }];
+        let with = |id: &str, f: Option<&str>| RemoteHost {
+            id: id.into(),
+            identity_file: f.map(Into::into),
+            ..Default::default()
+        };
+        // 路径没改（保存的值带空格也算同一个）：不检查
+        assert_eq!(identity_to_check(&saved, &with("a", Some("~/.ssh/old"))), None);
+        // 改了路径、新主机、没填私钥
+        assert_eq!(identity_to_check(&saved, &with("a", Some("~/.ssh/new"))), Some("~/.ssh/new"));
+        assert_eq!(identity_to_check(&saved, &with("b", Some("~/.ssh/old"))), Some("~/.ssh/old"));
+        assert_eq!(identity_to_check(&saved, &with("a", None)), None);
     }
 
     #[test]
