@@ -9,10 +9,11 @@
 import { create } from 'zustand';
 import { useEffect } from 'react';
 import { bridge, onFileChange } from '../lib/tauri-bridge';
+import { comparablePath } from '../lib/path-compare';
 
-/** 缓存键：统一正斜杠、去掉末尾斜杠、忽略大小写（只支持 Windows，本机与远端都不区分大小写） */
+/** 缓存键：统一正斜杠、去掉末尾斜杠；Linux 远端区分大小写，其余忽略大小写（见 comparablePath） */
 export function pathKey(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return comparablePath(path);
 }
 
 interface PathExistState {

@@ -23,6 +23,9 @@ describe('pathExistStore', () => {
   it('缓存键忽略大小写、统一斜杠、去掉末尾斜杠', () => {
     expect(pathKey('F:\\AI\\Plan.md')).toBe('f:/ai/plan.md');
     expect(pathKey('ssh://h/C:/p/dir/')).toBe('ssh://h/c:/p/dir');
+    // Linux 远端区分大小写：只差大小写的两个文件各占一条缓存
+    expect(pathKey('ssh://gc/tmp/Proj/README.md/')).toBe('ssh://gc/tmp/Proj/README.md');
+    expect(pathKey('ssh://gc/tmp/readme.md')).not.toBe(pathKey('ssh://gc/tmp/README.md'));
   });
 
   it('短时间内登记的路径合并成一次查询，已查过的不再查', async () => {

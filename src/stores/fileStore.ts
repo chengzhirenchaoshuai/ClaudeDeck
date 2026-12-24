@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { bridge, FileNode, RecentProject, isRemotePath } from '../lib/tauri-bridge';
 import { isHomeDirectory } from '../lib/home-dir';
+import { comparablePath } from '../lib/path-compare';
 import { getExt, isDataUrlPreview, isUnsupportedExt, looksBinary } from '../lib/preview-kind';
 
 export type FileChangeKind = 'created' | 'modified' | 'removed';
@@ -106,14 +107,9 @@ interface FileState {
   clearRevealTarget: () => void;
 }
 
-/**
- * 路径比较用的规范形式：统一正斜杠、去掉末尾斜杠。本机和 Windows 远端不区分大小写；
- * Linux 远端（ssh://<主机>/ 后面不是盘符）区分大小写，保留原样
- */
+/** 路径比较用的规范形式：Linux 远端区分大小写，其余忽略大小写（见 comparablePath） */
 export function normalizeTreePath(path: string): string {
-  const p = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  const linuxRemote = /^ssh:\/\/[^/]+\/(?![a-zA-Z]:(\/|$))/.test(p);
-  return linuxRemote ? p : p.toLowerCase();
+  return comparablePath(path);
 }
 
 /** 在树中查找目标节点，返回从根到目标的节点路径链（含目标本身）；找不到返回 null */
