@@ -82,6 +82,8 @@ export default {
   'net.egressCheck': '查询出口 IP',
   'net.egressRecheck': '重新查询',
   'net.egressChecking': '查询中…',
+  'net.egressReveal': '点击显示完整地址',
+  'net.egressHide': '点击打码',
   'net.egressNoRoute': '没有可用代理，不查询（避免直连）',
   'net.egressProxyHint': '经上面的代理访问时 Anthropic 看到的地址和国家/地区（向 api.anthropic.com 查询，不经第三方）',
   'net.notApplicable': '不适用（Linux）',

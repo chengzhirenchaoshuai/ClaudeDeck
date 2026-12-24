@@ -83,6 +83,8 @@ export default {
   'net.egressCheck': 'Check egress IP',
   'net.egressRecheck': 'Check again',
   'net.egressChecking': 'Checking…',
+  'net.egressReveal': 'Click to show the full address',
+  'net.egressHide': 'Click to mask',
   'net.egressNoRoute': 'No proxy available, not checked (avoids a direct connection)',
   'net.egressProxyHint': 'The address and country Anthropic sees through the proxy above (asked from api.anthropic.com, no third party)',
   'net.notApplicable': 'Not applicable (Linux)',
