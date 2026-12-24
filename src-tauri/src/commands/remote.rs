@@ -1,8 +1,12 @@
-//! 远程连接：通过系统自带的 ssh，在远端 Windows 主机上运行 claude。
+//! 远程连接：通过系统自带的 ssh，在远端 Windows 或 Linux 主机上运行 claude。
 //!
 //! 约定：
-//! - 远程项目用 URI 表示：`ssh://<主机别名>/<远端路径>`，例如 `ssh://win-pc/C:/Users/me/proj`。
-//!   这样前端的 cwd、会话分组等逻辑无需感知远程，只需在后端识别该前缀。
+//! - 远程项目用 URI 表示：`ssh://<主机别名>/<远端路径>`，例如 `ssh://win-pc/C:/Users/me/proj`、
+//!   `ssh://goldcage/workspace/code/proj`。这样前端的 cwd、会话分组等逻辑无需感知远程，只需在后端识别该前缀。
+//!   URI 里的路径不带开头的 `/`：以盘符开头的是 Windows 路径，否则是 Linux 绝对路径，见 `native_path`。
+//! - 远端平台由主机配置的 `platform` 决定（测试连接时自动识别）。下面关于 PowerShell、cmd 的说明
+//!   都是 Windows 远端的做法；Linux 远端启动会话直接交给登录 shell 执行 sh 命令（见
+//!   `build_posix_claude_command`），其余辅助脚本用 PowerShell 7（`pwsh`）运行同一套脚本。
 //! - 认证完全交给系统 ssh（密钥、ssh-agent、~/.ssh/config），本应用不保存任何密码。
 //! - 所有远端命令都显式用 `powershell -EncodedCommand <base64>` 调用，不依赖远端账户的默认
 //!   shell 是 cmd.exe 还是 PowerShell（Windows OpenSSH Server 的 DefaultShell 配置项两者都可能）。
@@ -25,7 +29,7 @@ use tokio::process::Command;
 pub const REMOTE_SCHEME: &str = "ssh://";
 
 /// 一个远程主机配置。`id` 同时作为 `ssh://<id>/...` 中的主机名。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHost {
     pub id: String,
@@ -33,6 +37,33 @@ pub struct RemoteHost {
     pub destination: String,
     pub port: Option<u16>,
     pub identity_file: Option<String>,
+    /// 远端平台：`"windows"` 或 `"linux"`。旧配置没有这个字段，按 Windows 处理
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+impl RemoteHost {
+    pub fn is_linux(&self) -> bool {
+        self.platform.as_deref() == Some("linux")
+    }
+}
+
+/// URI 里的路径部分 → 远端原生路径。按路径本身判断平台，不查主机配置：
+/// 以盘符开头（`C:/...`）的是 Windows 路径，换成反斜杠；否则是 Linux 绝对路径，补回开头的 `/`。
+/// 开头多余的 `/` 先去掉，兼容 `ssh://h//abs` 这种双斜杠写法。
+pub fn native_path(uri_path: &str) -> String {
+    let p = uri_path.trim_start_matches(['/', '\\']);
+    if is_drive_path(p) {
+        p.replace('/', "\\")
+    } else {
+        format!("/{}", p.replace('\\', "/"))
+    }
+}
+
+/// 是否以 Windows 盘符开头（`C:`、`c:/`、`D:\`）
+fn is_drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || matches!(b[2], b'/' | b'\\'))
 }
 
 fn hosts_path() -> Result<std::path::PathBuf, String> {
@@ -214,12 +245,15 @@ if (-not $env:NO_PROXY) { $env:NO_PROXY = 'localhost,127.0.0.1,::1' }
 /// 「网络与安全」页的远端检测（接在 `REMOTE_PROXY_DETECT` 之后），输出字段与本机的
 /// `net_guard::NetGuardStatus` 相同。只读，不改远端防火墙（改规则要在远端桌面上确认 UAC）。
 /// 访问 Anthropic 只在代理可用时进行，且固定走该代理：清掉 NO_PROXY 防止被绕过；
-/// --ssl-no-revoke 避免系统为查证书吊销另外直连。
+/// --ssl-no-revoke 避免系统为查证书吊销另外直连（Linux 版 curl 也接受这个参数，实测不报错）。
+/// `__CURL__` / `__NULL__` 按平台替换：Windows 是 `curl.exe` / `NUL`，Linux 是 `curl` / `/dev/null`
+/// （Linux 上写 NUL 会在当前目录生成一个叫 NUL 的文件）。
+/// 防火墙、注册表系统代理两项只有 Windows 有，Linux 上脚本照样跑，取不到就返回空，由 `platform` 字段告诉前端不适用。
 const REMOTE_NET_STATUS: &str = r#"
 $api = $null
 if ($reachable) {
   $env:NO_PROXY = $null
-  $r = [string](& curl.exe -q -s -o NUL --ssl-no-revoke --connect-timeout 8 --max-time 12 -x $proxy -w '%{http_code};%{time_total};%{errormsg}' https://api.anthropic.com/v1/models)
+  $r = [string](& __CURL__ -q -s -o __NULL__ --ssl-no-revoke --connect-timeout 8 --max-time 12 -x $proxy -w '%{http_code};%{time_total};%{errormsg}' https://api.anthropic.com/v1/models)
   $f = $r.Split(';', 3)
   $status = $null
   $err = $null
@@ -231,13 +265,14 @@ if ($reachable) {
 $enabled = $null
 $fwError = $null
 $blocked = @()
-try {
+# $IsLinux 只有 PowerShell 7 有，Windows PowerShell 5.1 里为空，照常检测防火墙
+if (-not $IsLinux) { try {
   $fw = New-Object -ComObject HNetCfg.FwPolicy2 -ErrorAction Stop
   $enabled = $true
   foreach ($t in 1, 2, 4) { if (($fw.CurrentProfileTypes -band $t) -and -not $fw.FirewallEnabled($t)) { $enabled = $false } }
   # 方向 2 = 出站，动作 0 = 阻止
   $blocked = @($fw.Rules | Where-Object { $_.Enabled -and $_.Direction -eq 2 -and $_.Action -eq 0 -and $_.ApplicationName } | ForEach-Object { $_.ApplicationName })
-} catch { $fwError = [string]$_.Exception.Message }
+} catch { $fwError = [string]$_.Exception.Message } }
 # 远程会话实际启动的就是 PATH 里的这个 claude
 $programs = @()
 $cli = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -254,9 +289,11 @@ Out-AsciiJson (ConvertTo-Json -InputObject ([pscustomobject]@{ proxyUrl = $proxy
 #[tauri::command]
 pub async fn get_remote_net_status(host_id: String) -> Result<Value, String> {
     let host = find_host(&host_id)?;
-    let script = format!("{}{}", REMOTE_PROXY_DETECT, REMOTE_NET_STATUS);
+    let (curl, null) = if host.is_linux() { ("curl", "/dev/null") } else { ("curl.exe", "NUL") };
+    let status_script = REMOTE_NET_STATUS.replace("__CURL__", curl).replace("__NULL__", null);
+    let script = format!("{}{}", REMOTE_PROXY_DETECT, status_script);
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(45)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(45)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("检测远程主机失败（退出码 {}）", code)
@@ -268,6 +305,7 @@ pub async fn get_remote_net_status(host_id: String) -> Result<Value, String> {
         .map_err(|e| format!("解析远程主机状态失败: {}", e))?;
     // 是否禁止直连由发起会话的本机决定，见 build_remote_claude_command 的 strict_proxy
     status["strict"] = Value::Bool(crate::proxy_strict());
+    status["platform"] = Value::String(if host.is_linux() { "linux" } else { "windows" }.to_string());
     Ok(status)
 }
 
@@ -288,7 +326,10 @@ pub async fn get_remote_net_status(host_id: String) -> Result<Value, String> {
 /// 整段脚本解析失败、claude 根本没启动，用户只看到一串 `#< CLIXML`。
 ///
 /// `strict_proxy`：远端没有可用代理时禁止直连，见 `REMOTE_PROXY_APPLY`。
+///
+/// Linux 远端不走上面这一套，见 `build_posix_claude_command`。
 pub fn build_remote_claude_command(
+    host: &RemoteHost,
     remote_path: &str,
     env: &[(&str, &str)],
     args: &[String],
@@ -297,14 +338,15 @@ pub fn build_remote_claude_command(
     if remote_path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
         return Err("远程路径含有不支持的字符".to_string());
     }
-    let win_path = remote_path.replace('/', "\\");
+    check_env_names(env)?;
+    if host.is_linux() {
+        return build_posix_claude_command(remote_path, env, args, strict_proxy);
+    }
+    let win_path = native_path(remote_path);
     // 关掉进度输出：否则首次加载模块时的进度记录会以 CLIXML 形式写到 stderr，显示成乱码
     let mut script = String::from("$ProgressPreference = 'SilentlyContinue'\n");
     script.push_str(&format!("Set-Location -LiteralPath {} -ErrorAction Stop\n", ps_quote(&win_path)));
     for (key, value) in env {
-        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!("远程环境变量名不合法: {}", key));
-        }
         script.push_str(&format!("$env:{} = {}\n", key, ps_quote(value)));
     }
     script.push_str(&compact_script(REMOTE_PROXY_DETECT));
@@ -317,7 +359,82 @@ pub fn build_remote_claude_command(
     }
     script.push_str(&format!("cmd /c --% {}\n", claude));
     script.push_str("exit $LASTEXITCODE\n");
-    Ok(encode_powershell(&script))
+    Ok(encode_powershell(false, &script))
+}
+
+/// 环境变量名只允许字母、数字、下划线：变量名直接拼进远端脚本，不加引号
+fn check_env_names(env: &[(&str, &str)]) -> Result<(), String> {
+    for (key, _) in env {
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("远程环境变量名不合法: {}", key));
+        }
+    }
+    Ok(())
+}
+
+/// POSIX sh 单引号字符串字面量：单引号内没有任何转义，`'` 要写成 `'\''`
+/// （先结束引号、转义一个单引号、再开始引号）。不能照搬 `ps_quote` 的 `''`：sh 会把 `'it''s'` 拼成 `its`。
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Linux 远端 `auto` 网络方式的代理处理，语义与 `REMOTE_PROXY_DETECT` + `REMOTE_PROXY_APPLY` 一致：
+/// 依次看 CLI 配置 settings.json 的 env、环境变量、常用端口探测；只有探测到的代理才注入
+/// （配置和环境变量里的 CLI 自己会用）。端口连通性用 bash 的 `/dev/tcp` 测试，远端没有 bash 或
+/// `timeout` 时一律视为连不上，严格模式下宁可拒绝启动也不直连。
+/// settings.json 只用 grep 看有没有配置代理（sh 里解析 JSON 不现实），有就视为可用。
+/// `__STRICT__` 替换为 1 / 0。
+const POSIX_PROXY_AUTO: &str = r#"tcp() { timeout 1 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
+hp() { x=${1#*://}; x=${x##*@}; x=${x%%/*}; tcp "${x%:*}" "${x##*:}"; }
+p=; src=none; ok=
+cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
+if [ -f "$cfg" ] && grep -qiE '"(https|all|http)_proxy"[[:space:]]*:[[:space:]]*"[^"]' "$cfg"; then src=config; ok=1; fi
+if [ $src = none ]; then for v in "$https_proxy" "$HTTPS_PROXY" "$all_proxy" "$ALL_PROXY" "$http_proxy" "$HTTP_PROXY"; do if [ -n "$v" ]; then p=$v; src=env; if hp "$v"; then ok=1; fi; break; fi; done; fi
+if [ $src = none ]; then for u in http://127.0.0.1:7890 http://127.0.0.1:7897 http://127.0.0.1:6152 socks5://127.0.0.1:1080; do if hp "$u"; then p=$u; src=probe; ok=1; break; fi; done; fi
+if [ __STRICT__ = 1 ] && [ -z "$ok" ]; then if [ -n "$p" ]; then m='远程主机上配置的代理连不上'; else m='远程主机上没有找到可用的代理'; fi; echo "$m，已阻止直连（设置 → 网络与安全 → 代理不可用时禁止直连）。请先在远程主机上启动代理软件，或在远程主机设置里把网络方式改为透明代理。" >&2; exit 1; fi
+if [ $src = probe ]; then export HTTPS_PROXY="$p" HTTP_PROXY="$p"; case $p in socks*) export ALL_PROXY="$p";; esac; fi
+[ -n "$NO_PROXY" ] || export NO_PROXY='localhost,127.0.0.1,::1'
+"#;
+
+/// Linux 远端启动 claude 的命令：不经 PowerShell 和 cmd，交给远端登录 shell 一条 sh 命令。
+///
+/// 脚本里有换行、中文和各种引号，直接放进本机 ssh 的命令行参数会受 Windows 命令行编码影响，
+/// 所以和 Windows 分支一样先编码：发过去的是纯 ASCII 的 `exec sh -c 'eval "$(printf %s <base64> | base64 -d)"'`，
+/// 由远端 sh 解码后执行。外层整段用单引号，bash、zsh、fish 等登录 shell 都原样交给 sh；
+/// 登录 shell 已按非交互方式加载过 `~/.bashrc` 等，PATH 会继承下来。
+///
+/// 脚本里每个路径、变量值、参数都用 POSIX 单引号括起来，内嵌双引号原样保留（`--settings` 的 JSON 没问题）。
+/// 最后用 `exec` 让 claude 替换掉 sh 进程，本机结束 ssh 时信号直接到 claude。
+fn build_posix_claude_command(
+    remote_path: &str,
+    env: &[(&str, &str)],
+    args: &[String],
+    strict_proxy: bool,
+) -> Result<String, String> {
+    if args.iter().any(|a| a.contains('\0')) {
+        return Err("远程会话参数含有不支持的字符".to_string());
+    }
+    let mut script = format!("cd {} || exit 1\n", sh_quote(&native_path(remote_path)));
+    for (key, value) in env {
+        script.push_str(&format!("export {}={}\n", key, sh_quote(value)));
+    }
+    script.push_str(&POSIX_PROXY_AUTO.replace("__STRICT__", if strict_proxy { "1" } else { "0" }));
+    script.push_str("exec claude");
+    for arg in args {
+        script.push(' ');
+        script.push_str(&sh_quote(arg));
+    }
+    script.push('\n');
+    Ok(encode_sh(&script))
+}
+
+/// 把 sh 脚本编码成只含 ASCII 的远端命令（见 `build_posix_claude_command`）
+fn encode_sh(script: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    format!(
+        "exec sh -c 'eval \"$(printf %s {} | base64 -d)\"'",
+        STANDARD.encode(script.as_bytes())
+    )
 }
 
 /// 去掉缩进、空行和整行注释，缩短命令：远端默认 shell 是 cmd.exe 时整条命令限 8191 个字符，
@@ -377,16 +494,19 @@ function Out-AsciiJson($json) {
 "#;
 
 /// 把 PowerShell 脚本编码为 -EncodedCommand 形式的远端命令，避免经 cmd 传递时的引号转义问题。
-fn powershell_command(script: &str) -> String {
-    encode_powershell(&format!("{}{}", PS_ASCII_HELPER, script))
+/// Linux 远端用 PowerShell 7（`pwsh`），同一套脚本两边都能跑。
+fn powershell_command(host: &RemoteHost, script: &str) -> String {
+    encode_powershell(host.is_linux(), &format!("{}{}", PS_ASCII_HELPER, script))
 }
 
-/// 只编码、不带 `PS_ASCII_HELPER`：启动 claude 的脚本用不到它，省下长度（见 `compact_script`）
-fn encode_powershell(script: &str) -> String {
+/// 只编码、不带 `PS_ASCII_HELPER`：启动 claude 的脚本用不到它，省下长度（见 `compact_script`）。
+/// Linux 上 pwsh 同样接受 `-ExecutionPolicy Bypass`（实测 7.7.1 不报错），两边只换程序名
+fn encode_powershell(linux: bool, script: &str) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     format!(
-        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
+        "{} -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
+        if linux { "pwsh" } else { "powershell" },
         STANDARD.encode(bytes)
     )
 }
@@ -520,7 +640,7 @@ fn mask_secrets(value: &mut Value) {
 pub async fn read_remote_config(host_id: String) -> Result<Value, String> {
     let host = find_host(&host_id)?;
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(READ_CONFIG_SCRIPT), Duration::from_secs(60)).await?;
+        run_remote(&host, &powershell_command(&host, READ_CONFIG_SCRIPT), Duration::from_secs(60)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("读取远端配置失败（退出码 {}）", code)
@@ -598,13 +718,13 @@ pub async fn scan_remote_tree(host_id: &str, remote_path: &str, depth: u32) -> R
     check_remote_file_path(remote_path)?;
     let host = find_host(host_id)?;
     let script = SCAN_TREE_SCRIPT
-        .replace("__DIR__", &ps_quote(&remote_path.replace('/', "\\")))
+        .replace("__DIR__", &ps_quote(&native_path(remote_path)))
         // 与本机一致按前端要求的深度（最多 8 层）；上限 4000 时中型项目就会被截断，
         // 截断是深度优先的，排在后面的目录会整个变空、文件点不到，所以放宽到 20000
         .replace("__DEPTH__", &depth.min(8).to_string())
         .replace("__CAP__", "20000");
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(60)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(60)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("读取远端目录失败（退出码 {}）", code)
@@ -673,9 +793,9 @@ pub async fn scan_remote_skill_files(host_id: &str, remote_path: &str) -> Result
         return Err("远程路径含有不支持的字符".to_string());
     }
     let host = find_host(host_id)?;
-    let script = SCAN_SKILLS_SCRIPT.replace("__PROJECT__", &ps_quote(&remote_path.replace('/', "\\")));
+    let script = SCAN_SKILLS_SCRIPT.replace("__PROJECT__", &ps_quote(&native_path(remote_path)));
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(60)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(60)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("读取远端命令与技能失败（退出码 {}）", code)
@@ -715,7 +835,7 @@ async fn read_remote_json_file(host: &RemoteHost, filename: &str, empty_literal:
         empty = empty_literal,
     );
     let (stdout, stderr, code) =
-        run_remote(host, &powershell_command(&script), Duration::from_secs(20)).await?;
+        run_remote(host, &powershell_command(host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("读取远端文件 {} 失败（退出码 {}）", filename, code)
@@ -779,7 +899,7 @@ async fn merge_remote_string_map(host: &RemoteHost, file: &str, patch: &Value, w
         b64 = b64,
     );
     let (_, stderr, code) =
-        run_remote(host, &powershell_command(&script), Duration::from_secs(20)).await?;
+        run_remote(host, &powershell_command(host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("写入远端{}文件失败（退出码 {}）", what, code)
@@ -827,7 +947,7 @@ pub async fn merge_remote_archived_sessions(host_id: String, patch: Value) -> Re
         b64 = b64,
     );
     let (_, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(20)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("写入远端归档文件失败（退出码 {}）", code)
@@ -858,7 +978,7 @@ pub async fn hide_remote_session(host_id: String, session_id: String) -> Result<
         id = session_id,
     );
     let (_, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(20)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(20)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("写入远端隐藏名单失败（退出码 {}）", code)
@@ -869,9 +989,9 @@ pub async fn hide_remote_session(host_id: String, session_id: String) -> Result<
     Ok(())
 }
 
-/// 把远端 Windows 路径转为 URI 里的路径部分（反斜杠改为正斜杠）。
+/// 把远端原生路径转为 URI：反斜杠改为正斜杠，去掉 Linux 绝对路径开头的 `/`（见 `native_path`）。
 fn to_uri(host_id: &str, path: &str) -> String {
-    format!("{}{}/{}", REMOTE_SCHEME, host_id, path.replace('\\', "/"))
+    format!("{}{}/{}", REMOTE_SCHEME, host_id, path.replace('\\', "/").trim_start_matches('/'))
 }
 
 /// 远端用量统计脚本：与本机 get_usage_stats 语义一致——
@@ -992,7 +1112,7 @@ Out-AsciiJson (ConvertTo-Json -InputObject @{ rows = @($rows); sessionCount = $f
 pub async fn get_remote_usage(host_id: String) -> Result<Value, String> {
     let host = find_host(&host_id)?;
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(USAGE_SCRIPT), Duration::from_secs(300)).await?;
+        run_remote(&host, &powershell_command(&host, USAGE_SCRIPT), Duration::from_secs(300)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("读取远端用量失败（退出码 {}）", code)
@@ -1039,7 +1159,7 @@ fn is_same_as_local(machine: &str, projects_dir: &str) -> bool {
 pub async fn list_remote_sessions(host_id: String) -> Result<Vec<Value>, String> {
     let host = find_host(&host_id)?;
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(LIST_SESSIONS_SCRIPT), Duration::from_secs(90)).await?;
+        run_remote(&host, &powershell_command(&host, LIST_SESSIONS_SCRIPT), Duration::from_secs(90)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("读取远端会话失败（退出码 {}）", code)
@@ -1152,7 +1272,7 @@ pub async fn list_remote_terminal_sessions(host_id: String) -> Result<Vec<Value>
     let host = find_host(&host_id)?;
     let (stdout, stderr, code) = run_remote(
         &host,
-        &powershell_command(LIST_TERMINAL_SESSIONS_SCRIPT),
+        &powershell_command(&host, LIST_TERMINAL_SESSIONS_SCRIPT),
         Duration::from_secs(30),
     )
     .await?;
@@ -1243,7 +1363,7 @@ pub async fn load_remote_session(uri: &str) -> Result<Vec<Value>, String> {
     let cache_path = remote_cache_path(uri)?;
     let local_len = std::fs::metadata(&cache_path).map(|m| m.len()).unwrap_or(0);
 
-    let win_path = path.replace('/', "\\").replace('\'', "''");
+    let win_path = native_path(&path).replace('\'', "''");
     let script = format!(
         "$ErrorActionPreference = 'Stop'; \
          $fi = Get-Item -LiteralPath '{win_path}'; \
@@ -1269,7 +1389,7 @@ pub async fn load_remote_session(uri: &str) -> Result<Vec<Value>, String> {
         local_len = local_len,
     );
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(120)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(120)).await?;
     if code != 0 {
         return Err(format!("读取远端会话失败: {}", stderr.trim()));
     }
@@ -1316,7 +1436,7 @@ pub async fn read_remote_file(uri: &str, max_bytes: u64) -> Result<Vec<u8>, Stri
     let (host_id, path) = parse_remote_uri(uri).ok_or("无效的远程路径")?;
     check_remote_file_path(&path)?;
     let host = find_host(&host_id)?;
-    let win_path = path.replace('/', "\\").replace('\'', "''");
+    let win_path = native_path(&path).replace('\'', "''");
     let script = format!(
         "try {{ \
            $ErrorActionPreference = 'Stop'; \
@@ -1335,7 +1455,7 @@ pub async fn read_remote_file(uri: &str, max_bytes: u64) -> Result<Vec<u8>, Stri
         max = max_bytes,
     );
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(60)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(60)).await?;
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let resp: Value = serde_json::from_str(text).map_err(|_| {
         if stderr.trim().is_empty() {
@@ -1403,7 +1523,8 @@ pub fn scp_download_command(uri: &str, local: &std::path::Path) -> Result<Comman
     check_remote_file_path(&path)?;
     let host = find_host(&host_id)?;
     let mut cmd = scp_command(&host);
-    cmd.arg(format!("{}:{}", host.destination.trim(), path.replace('\\', "/")))
+    // Linux 路径要补回开头的 `/`，否则 scp 按相对用户主目录的路径去找
+    cmd.arg(format!("{}:{}", host.destination.trim(), native_path(&path).replace('\\', "/")))
         .arg(local);
     Ok(cmd)
 }
@@ -1437,7 +1558,7 @@ async fn remote_paths_exist_batch(host: &RemoteHost, paths: &[String]) -> Result
     // 路径里不会有换行（前端解析时已排除），按换行拼接传过去
     let list: Vec<String> = paths
         .iter()
-        .map(|p| p.replace('/', "\\").replace(['\r', '\n'], ""))
+        .map(|p| native_path(p).replace(['\r', '\n'], ""))
         .collect();
     // 输出一串 0/1，第 i 位对应第 i 条路径；非法路径 Exists 返回 false，不抛异常。
     // 只用 .NET 方法：不触发模块自动加载，启动快，也不会输出“首次使用模块”的进度记录
@@ -1448,7 +1569,7 @@ async fn remote_paths_exist_batch(host: &RemoteHost, paths: &[String]) -> Result
         b64 = STANDARD.encode(list.join("\n").as_bytes()),
     );
     let (stdout, stderr, code) =
-        run_remote(host, &powershell_command(&script), Duration::from_secs(20)).await?;
+        run_remote(host, &powershell_command(host, &script), Duration::from_secs(20)).await?;
     let flags = stdout
         .lines()
         .find_map(|l| l.trim().strip_prefix("R:"))
@@ -1471,9 +1592,9 @@ pub async fn remote_file_size(uri: &str) -> Result<u64, String> {
     let script = format!(
         "try {{ $fi = Get-Item -LiteralPath {} -ErrorAction Stop; \
            if ($fi.PSIsContainer) {{ 'DIR' }} else {{ $fi.Length }} }} catch {{ 'ERR' }}",
-        ps_quote(&path.replace('/', "\\"))
+        ps_quote(&native_path(&path))
     );
-    let (stdout, _, _) = run_remote(&host, &powershell_command(&script), Duration::from_secs(30)).await?;
+    let (stdout, _, _) = run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(30)).await?;
     match stdout.trim() {
         "DIR" => Err("这是一个目录，不是文件".to_string()),
         s => s.parse().map_err(|_| "读取远端文件大小失败".to_string()),
@@ -1527,17 +1648,23 @@ pub async fn upload_remote_temp_file(
         Some(dir) => dir.clone(),
         None => prepare_remote_tmp_dir(&host, cwd_uri, &path).await?,
     };
-    let remote_path = format!("{}\\{}", tmp_dir.trim_end_matches('\\'), safe_name);
+    let remote_path = join_remote(&host, &tmp_dir, &safe_name);
     match scp_upload(&host, local_path, &remote_path).await {
         Err(_) if cached.is_some() => {
             remote_tmp_dirs().lock().unwrap().remove(cwd_uri);
             let tmp_dir = prepare_remote_tmp_dir(&host, cwd_uri, &path).await?;
-            let remote_path = format!("{}\\{}", tmp_dir.trim_end_matches('\\'), safe_name);
+            let remote_path = join_remote(&host, &tmp_dir, &safe_name);
             scp_upload(&host, local_path, &remote_path).await?;
             Ok(remote_path)
         }
         result => result.map(|_| remote_path),
     }
+}
+
+/// 按远端平台的分隔符拼接远端目录和文件名
+fn join_remote(host: &RemoteHost, dir: &str, name: &str) -> String {
+    let sep = if host.is_linux() { '/' } else { '\\' };
+    format!("{}{}{}", dir.trim_end_matches(sep), sep, name)
 }
 
 /// 已在远端建好的附件目录：远程项目 URI → 远端 `<项目>\.tokenicode\tmp` 绝对路径
@@ -1550,7 +1677,7 @@ fn remote_tmp_dirs() -> &'static std::sync::Mutex<std::collections::HashMap<Stri
 /// 在远端建 `<项目>\.tokenicode\tmp`（并写 .gitignore），返回其绝对路径并记入 remote_tmp_dirs。
 /// 脚本自己 try/catch 把错误写成 JSON，避免看到 CLIXML
 async fn prepare_remote_tmp_dir(host: &RemoteHost, cwd_uri: &str, path: &str) -> Result<String, String> {
-    let win_path = path.replace('/', "\\");
+    let win_path = native_path(path);
     let script = format!(
         "try {{ \
            $ErrorActionPreference = 'Stop'; \
@@ -1566,7 +1693,7 @@ async fn prepare_remote_tmp_dir(host: &RemoteHost, cwd_uri: &str, path: &str) ->
         dir = ps_quote(&win_path),
     );
     let (stdout, stderr, code) =
-        run_remote(host, &powershell_command(&script), UPLOAD_TIMEOUT).await?;
+        run_remote(host, &powershell_command(host, &script), UPLOAD_TIMEOUT).await?;
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let resp: Value = serde_json::from_str(text).map_err(|_| {
         if stderr.trim().is_empty() {
@@ -1687,9 +1814,9 @@ pub async fn probe_remote_git(host_id: &str, remote_path: &str) -> Result<Value,
         return Err("远程路径含有不支持的字符".to_string());
     }
     let host = find_host(host_id)?;
-    let script = GIT_PROBE_SCRIPT.replace("__DIR__", &ps_quote(&remote_path.replace('/', "\\")));
+    let script = GIT_PROBE_SCRIPT.replace("__DIR__", &ps_quote(&native_path(remote_path)));
     let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(45)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(45)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("读取远端 Git 信息失败（退出码 {}）", code)
@@ -1715,6 +1842,7 @@ pub async fn rewind_remote_files(
         checkpoint_uuid.to_string(),
     ];
     let remote_cmd = build_remote_claude_command(
+        &host,
         remote_path,
         &[("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1")],
         &args,
@@ -1740,18 +1868,21 @@ pub async fn delete_remote_session(uri: &str) -> Result<(), String> {
         return Err("远程路径含有不支持的字符".to_string());
     }
     let host = find_host(&host_id)?;
-    let win_path = path.replace('/', "\\").replace('\'', "''");
+    let native = native_path(&path).replace('\'', "''");
+    // Linux 文件系统区分大小写，比较前缀也要区分；前缀带上分隔符，`projects-x` 这种同名前缀目录不算在内
+    let cmp = if host.is_linux() { "Ordinal" } else { "OrdinalIgnoreCase" };
     let script = format!(
         "$ErrorActionPreference = 'Stop'; \
          $root = if ($env:CLAUDE_CONFIG_DIR) {{ $env:CLAUDE_CONFIG_DIR }} else {{ Join-Path $HOME '.claude' }}; \
-         $proj = (Resolve-Path -LiteralPath (Join-Path $root 'projects')).Path; \
-         $target = (Resolve-Path -LiteralPath '{}').Path; \
-         if (-not $target.StartsWith($proj, [System.StringComparison]::OrdinalIgnoreCase)) {{ throw '拒绝删除 projects 目录之外的文件' }}; \
+         $proj = (Resolve-Path -LiteralPath (Join-Path $root 'projects')).Path.TrimEnd('/', '\\') + [IO.Path]::DirectorySeparatorChar; \
+         $target = (Resolve-Path -LiteralPath '{native}').Path; \
+         if (-not $target.StartsWith($proj, [System.StringComparison]::{cmp})) {{ throw '拒绝删除 projects 目录之外的文件' }}; \
          Remove-Item -LiteralPath $target -Force",
-        win_path
+        native = native,
+        cmp = cmp,
     );
     let (_, stderr, code) =
-        run_remote(&host, &powershell_command(&script), Duration::from_secs(30)).await?;
+        run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(30)).await?;
     if code != 0 {
         return Err(if stderr.trim().is_empty() {
             format!("删除远端会话失败（退出码 {}）", code)
@@ -1773,12 +1904,23 @@ pub async fn list_remote_hosts() -> Result<Vec<RemoteHost>, String> {
 }
 
 /// 新增或更新（按 id）一个远程主机。
+/// 前端没传平台时保留原来的识别结果，否则编辑一次主机就会把它清掉。
 #[tauri::command]
-pub async fn save_remote_host(host: RemoteHost) -> Result<(), String> {
+pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
     validate_host(&host)?;
+    if let Some(p) = host.platform.as_deref() {
+        if p != "windows" && p != "linux" {
+            return Err(format!("未知的远端平台: {}", p));
+        }
+    }
     let mut hosts = load_hosts()?;
     match hosts.iter_mut().find(|h| h.id == host.id) {
-        Some(existing) => *existing = host,
+        Some(existing) => {
+            if host.platform.is_none() {
+                host.platform = existing.platform.take();
+            }
+            *existing = host
+        }
         None => hosts.push(host),
     }
     save_hosts(&hosts)
@@ -1815,18 +1957,84 @@ pub async fn list_ssh_config_hosts() -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// 测试连接：验证 ssh 可达、认证通过、远端 shell 为 cmd、claude 可用。
+/// 由 `uname -s` 的结果判断远端平台。只有正好是 `Linux` 才算 Linux；命令失败（cmd、PowerShell
+/// 都不认 uname）或输出 `MINGW64_NT-...`、`MSYS_NT-...`（远端 Windows 的 PATH 里有 Git 的 usr/bin）
+/// 都是 Windows；macOS 不支持。
+fn platform_from_uname(stdout: &str, code: i32) -> Result<&'static str, String> {
+    let name = stdout.lines().next().unwrap_or("").trim();
+    if code == 0 && name == "Linux" {
+        Ok("linux")
+    } else if code == 0 && name == "Darwin" {
+        Err("远端是 macOS，暂不支持（远端只能是 Windows 或 Linux）".to_string())
+    } else {
+        Ok("windows")
+    }
+}
+
+/// 只改一台主机的平台字段并保存，不动其余字段（测试连接时写回识别结果用）
+fn set_host_platform(id: &str, platform: &str) -> Result<(), String> {
+    let mut hosts = load_hosts()?;
+    if let Some(h) = hosts.iter_mut().find(|h| h.id == id) {
+        if h.platform.as_deref() != Some(platform) {
+            h.platform = Some(platform.to_string());
+            save_hosts(&hosts)?;
+        }
+    }
+    Ok(())
+}
+
+/// 测试连接：验证 ssh 可达、认证通过，识别远端平台（结果写回主机配置），确认 claude 可用。
+/// Linux 远端另外检查 pwsh：没有它会话照样能用，只是会话列表等辅助功能不可用，不算失败。
 #[tauri::command]
 pub async fn test_remote_connection(id: String) -> Result<Value, String> {
-    let host = find_host(&id)?;
-    // 启动 claude 时已经改成显式调用 powershell -EncodedCommand，不再依赖远端账户的默认 shell
-    // 是 cmd 还是 PowerShell，这里也用同样的方式探测，结果才能真实反映实际能不能连上。
-    let (stdout, stderr, code) =
-        run_remote(&host, &powershell_command("& claude --version"), Duration::from_secs(30)).await?;
-    let version = stdout.trim().to_string();
+    let mut host = find_host(&id)?;
+    // uname 跟远端 shell 无关：Windows 上的 cmd、PowerShell 都会报找不到命令
+    let (uname_out, uname_err, uname_code) = run_remote(&host, "uname -s", Duration::from_secs(30)).await?;
+    // 255 是 ssh 自己的错误（连不上、认证失败），不是远端命令的退出码
+    if uname_code == 255 {
+        let err = uname_err.trim();
+        return Ok(json!({
+            "ok": false,
+            "claudeVersion": "",
+            "message": if err.is_empty() { "SSH 连接失败（退出码 255）".to_string() } else { err.to_string() },
+        }));
+    }
+    let platform = match platform_from_uname(&uname_out, uname_code) {
+        Ok(p) => p,
+        Err(message) => return Ok(json!({ "ok": false, "claudeVersion": "", "message": message })),
+    };
+    set_host_platform(&id, platform)?;
+    host.platform = Some(platform.to_string());
+
+    let mut pwsh_version: Option<String> = None;
+    let (version, stderr, code) = if host.is_linux() {
+        // 和启动会话一样经 sh 执行；pwsh 版本另起一行带前缀输出，便于区分
+        let script = "echo \"CLAUDE:$(claude --version)\"\n\
+            if command -v pwsh >/dev/null 2>&1; then echo \"PWSH:$(pwsh -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')\"; fi\n";
+        let (stdout, stderr, code) = run_remote(&host, &encode_sh(script), Duration::from_secs(30)).await?;
+        let field = |prefix: &str| {
+            stdout.lines().find_map(|l| l.trim().strip_prefix(prefix).map(|v| v.trim().to_string()))
+        };
+        pwsh_version = field("PWSH:").filter(|v| !v.is_empty());
+        (field("CLAUDE:").unwrap_or_default(), stderr, code)
+    } else {
+        // 启动 claude 时显式调用 powershell -EncodedCommand，不依赖远端账户的默认 shell 是 cmd
+        // 还是 PowerShell，这里也用同样的方式探测，结果才能真实反映实际能不能连上。
+        let (stdout, stderr, code) =
+            run_remote(&host, &powershell_command(&host, "& claude --version"), Duration::from_secs(30)).await?;
+        (stdout.trim().to_string(), stderr, code)
+    };
     let ok = code == 0 && !version.is_empty();
+    let platform_label = if host.is_linux() { "Linux" } else { "Windows" };
     let message = if ok {
-        format!("连接成功，远端 claude 版本：{}", version)
+        let mut m = format!("连接成功（{}），远端 claude 版本：{}", platform_label, version);
+        if host.is_linux() {
+            match &pwsh_version {
+                Some(v) => m.push_str(&format!("；PowerShell {}", v)),
+                None => m.push_str("。远端没有安装 PowerShell 7（pwsh）：对话可以正常用，会话列表、用量统计等功能不可用"),
+            }
+        }
+        m
     } else if !stderr.trim().is_empty() {
         stderr.trim().to_string()
     } else {
@@ -1836,6 +2044,8 @@ pub async fn test_remote_connection(id: String) -> Result<Value, String> {
         "ok": ok,
         "claudeVersion": version,
         "message": message,
+        "platform": platform,
+        "pwshVersion": pwsh_version,
     }))
 }
 
@@ -1912,8 +2122,6 @@ fn remote_terminal_args(host: &RemoteHost, remote_path: &str) -> Result<Vec<Stri
     if remote_path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
         return Err("远程路径含有不支持的字符".to_string());
     }
-    let script = format!("Set-Location -LiteralPath {}", ps_quote(&remote_path.replace('/', "\\")));
-    let encoded: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let mut args = vec!["-t".to_string()];
     if let Some(port) = host.port {
         args.push("-p".to_string());
@@ -1924,6 +2132,14 @@ fn remote_terminal_args(host: &RemoteHost, remote_path: &str) -> Result<Vec<Stri
         args.push(identity.to_string());
     }
     args.push(host.destination.trim().to_string());
+    if host.is_linux() {
+        // Linux 用户更习惯 bash 等自己的登录 shell，不用 pwsh。路径编码后传，不用处理引号和中文
+        let script = format!("cd {} || exit 1\nexec \"${{SHELL:-sh}}\" -l\n", sh_quote(&native_path(remote_path)));
+        args.push(encode_sh(&script));
+        return Ok(args);
+    }
+    let script = format!("Set-Location -LiteralPath {}", ps_quote(&native_path(remote_path)));
+    let encoded: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     // 远端默认 shell 无论是 cmd 还是 PowerShell，这一行都能原样执行；编码后不用处理路径里的引号
     args.push(format!("powershell -NoLogo -NoExit -EncodedCommand {}", STANDARD.encode(encoded)));
     Ok(args)
@@ -1958,7 +2174,7 @@ mod tests {
 
     #[test]
     fn vscode_uri_for_windows_path() {
-        let host = RemoteHost { id: "h".into(), destination: "me@win-pc".into(), port: Some(22), identity_file: None };
+        let host = RemoteHost { id: "h".into(), destination: "me@win-pc".into(), port: Some(22), identity_file: None, platform: None };
         assert_eq!(
             vscode_remote_uri(&host, "C:/Users/me/my proj").unwrap(),
             "vscode-remote://ssh-remote+me@win-pc/c:/Users/me/my%20proj"
@@ -1968,13 +2184,13 @@ mod tests {
 
     #[test]
     fn vscode_uri_rejects_custom_port() {
-        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None };
+        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None, platform: None };
         assert!(vscode_remote_uri(&host, "C:/p").is_err());
     }
 
     #[test]
     fn terminal_args_include_port_and_cd() {
-        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None };
+        let host = RemoteHost { id: "h".into(), destination: "win-pc".into(), port: Some(2222), identity_file: None, platform: None };
         let args = remote_terminal_args(&host, "C:/p").unwrap();
         assert_eq!(&args[..4], ["-t", "-p", "2222", "win-pc"]);
         assert!(args[4].starts_with("powershell -NoLogo -NoExit -EncodedCommand "));
@@ -2010,7 +2226,7 @@ mod tests {
 
     #[test]
     fn build_command() {
-        let cmd = build_remote_claude_command(
+        let cmd = build_remote_claude_command(&win(), 
             "C:/Users/me/my proj",
             &[("K", "V")],
             &["--settings".to_string(), r#"{"alwaysThinkingEnabled":true}"#.to_string()],
@@ -2031,7 +2247,114 @@ mod tests {
     }
 
     fn host(id: &str, destination: &str) -> RemoteHost {
-        RemoteHost { id: id.into(), destination: destination.into(), port: None, identity_file: None }
+        RemoteHost { id: id.into(), destination: destination.into(), port: None, identity_file: None, platform: None }
+    }
+
+    /// 旧配置（没有 platform 字段）的 Windows 主机
+    fn win() -> RemoteHost {
+        host("h", "win-pc")
+    }
+
+    fn linux() -> RemoteHost {
+        RemoteHost { platform: Some("linux".into()), ..host("gc", "goldcage") }
+    }
+
+    /// 把 encode_sh 生成的命令解回原始 sh 脚本
+    fn decode_sh(cmd: &str) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let b64 = cmd
+            .strip_prefix("exec sh -c 'eval \"$(printf %s ")
+            .and_then(|s| s.strip_suffix(" | base64 -d)\"'"))
+            .expect("不是 encode_sh 的格式");
+        String::from_utf8(STANDARD.decode(b64).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn old_host_config_defaults_to_windows() {
+        let h: RemoteHost = serde_json::from_str(r#"{"id":"h","destination":"win-pc","port":null,"identityFile":null}"#).unwrap();
+        assert!(!h.is_linux());
+        let h: RemoteHost = serde_json::from_str(r#"{"id":"h","destination":"gc","platform":"linux"}"#).unwrap();
+        assert!(h.is_linux());
+    }
+
+    #[test]
+    fn native_path_by_drive_letter() {
+        assert_eq!(native_path("C:/Users/me/proj"), r"C:\Users\me\proj");
+        assert_eq!(native_path("d:"), "d:");
+        assert_eq!(native_path("workspace/code/proj"), "/workspace/code/proj");
+        // 兼容双斜杠写法，以及 Linux 根目录
+        assert_eq!(native_path("/workspace/code"), "/workspace/code");
+        assert_eq!(native_path(""), "/");
+        // 第二个字符是冒号但不是盘符（如目录名 1:x、a:b）仍按 Linux 路径处理
+        assert_eq!(native_path("1:/x"), "/1:/x");
+        assert_eq!(native_path("a:b/x"), "/a:b/x");
+        // URI 和原生路径互相转换后不变
+        assert_eq!(to_uri("gc", "/workspace/code/proj"), "ssh://gc/workspace/code/proj");
+        assert_eq!(to_uri("w", r"C:\Users\me"), "ssh://w/C:/Users/me");
+        let (_, p) = parse_remote_uri(&to_uri("gc", "/workspace/a b")).unwrap();
+        assert_eq!(native_path(&p), "/workspace/a b");
+    }
+
+    #[test]
+    fn uname_decides_platform() {
+        assert_eq!(platform_from_uname("Linux\n", 0), Ok("linux"));
+        // Windows：cmd / PowerShell 不认 uname，或者 PATH 里有 Git 的 usr/bin
+        assert_eq!(platform_from_uname("", 1), Ok("windows"));
+        assert_eq!(platform_from_uname("MINGW64_NT-10.0-19045\n", 0), Ok("windows"));
+        assert_eq!(platform_from_uname("MSYS_NT-10.0\n", 0), Ok("windows"));
+        assert!(platform_from_uname("Darwin\n", 0).is_err());
+    }
+
+    #[test]
+    fn sh_quote_escapes_single_quotes() {
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        assert_eq!(sh_quote(r#"{"a":true}"#), r#"'{"a":true}'"#);
+        assert_eq!(sh_quote(""), "''");
+    }
+
+    #[test]
+    fn linux_command_runs_sh_not_powershell() {
+        let cmd = build_remote_claude_command(
+            &linux(),
+            "workspace/code/it's a test",
+            &[("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")],
+            &["--settings".to_string(), r#"{"alwaysThinkingEnabled":true}"#.to_string()],
+            true,
+        )
+        .unwrap();
+        // 发给 ssh 的命令只含 ASCII，不经 PowerShell / cmd
+        assert!(cmd.is_ascii());
+        assert!(!cmd.contains("powershell") && !cmd.contains("pwsh"));
+        let script = decode_sh(&cmd);
+        assert!(script.starts_with(r"cd '/workspace/code/it'\''s a test' || exit 1"));
+        assert!(script.contains("export CLAUDE_CODE_ENTRYPOINT='claude-desktop'\n"));
+        assert!(script.contains("if [ 1 = 1 ] && [ -z \"$ok\" ]"));
+        assert!(!script.contains("__STRICT__"));
+        assert!(script.trim_end().ends_with(r#"exec claude '--settings' '{"alwaysThinkingEnabled":true}'"#));
+        // 代理要在启动 claude 之前设好
+        assert!(script.find("export HTTPS_PROXY").unwrap() < script.find("exec claude").unwrap());
+        let loose = decode_sh(&build_remote_claude_command(&linux(), "p", &[], &[], false).unwrap());
+        assert!(loose.contains("if [ 0 = 1 ]"));
+    }
+
+    #[test]
+    fn linux_command_rejects_unsafe_input() {
+        assert!(build_remote_claude_command(&linux(), "p\nrm", &[], &[], true).is_err());
+        assert!(build_remote_claude_command(&linux(), "p", &[("A-B", "v")], &[], true).is_err());
+        assert!(build_remote_claude_command(&linux(), "p", &[], &["a\0b".to_string()], true).is_err());
+        // sh 单引号里 & | ; 都是普通字符，不像 cmd 那样需要拒绝
+        assert!(build_remote_claude_command(&linux(), "p", &[], &["a&b|c;d".to_string()], true).is_ok());
+    }
+
+    #[test]
+    fn linux_terminal_and_helpers_use_posix() {
+        let args = remote_terminal_args(&linux(), "workspace/code").unwrap();
+        assert_eq!(args[..2], ["-t", "goldcage"]);
+        let script = decode_sh(&args[2]);
+        assert!(script.starts_with("cd '/workspace/code' || exit 1\n"));
+        assert!(script.contains("exec \"${SHELL:-sh}\" -l"));
+        assert!(powershell_command(&linux(), "x").starts_with("pwsh -NoProfile -NonInteractive "));
+        assert!(powershell_command(&win(), "x").starts_with("powershell -NoProfile -NonInteractive "));
     }
 
     /// 取出 tokio Command 的参数列表，便于断言
@@ -2062,6 +2385,7 @@ mod tests {
             destination: " me@win-pc ".into(),
             port: Some(2222),
             identity_file: Some(" C:/keys/id_ed25519 ".into()),
+            platform: None,
         };
         let args = args_of(&ssh_command(&h));
         // BatchMode 防止卡在密码输入；目标必须是最后一个参数（之后才拼远端命令）
@@ -2109,16 +2433,16 @@ mod tests {
 
     #[test]
     fn build_command_rejects_unsafe_input() {
-        assert!(build_remote_claude_command("C:/p\nrm", &[], &[], true).is_err());
-        assert!(build_remote_claude_command("C:/p", &[("A-B", "v")], &[], true).is_err());
-        assert!(build_remote_claude_command("C:/p", &[("", "v")], &[], true).is_err());
-        assert!(build_remote_claude_command("C:/p", &[], &["a&calc".to_string()], true).is_err());
+        assert!(build_remote_claude_command(&win(), "C:/p\nrm", &[], &[], true).is_err());
+        assert!(build_remote_claude_command(&win(), "C:/p", &[("A-B", "v")], &[], true).is_err());
+        assert!(build_remote_claude_command(&win(), "C:/p", &[("", "v")], &[], true).is_err());
+        assert!(build_remote_claude_command(&win(), "C:/p", &[], &["a&calc".to_string()], true).is_err());
     }
 
     #[test]
     fn build_command_injects_proxy_before_claude() {
         for (strict, literal) in [(true, "$true"), (false, "$false")] {
-            let script = decode_encoded_command(&build_remote_claude_command("C:/p", &[], &[], strict).unwrap());
+            let script = decode_encoded_command(&build_remote_claude_command(&win(), "C:/p", &[], &[], strict).unwrap());
             assert!(!script.contains("__STRICT__"));
             assert!(script.contains(&format!("if ({} -and -not $reachable)", literal)));
             // 代理必须在启动 claude 之前设好
@@ -2145,19 +2469,19 @@ mod tests {
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "true"),
         ];
         let path = format!("C:/{}", "p".repeat(120));
-        let len = build_remote_claude_command(&path, &env, &args, true).unwrap().len();
+        let len = build_remote_claude_command(&win(), &path, &env, &args, true).unwrap().len();
         assert!(len < 7600, "命令长度 {}，要给更长的路径留余量", len);
     }
 
     #[test]
     fn build_command_quotes_single_quotes_and_env() {
-        let cmd = build_remote_claude_command("C:/Users/O'Brien/proj", &[("TOKEN", "it's")], &[], true).unwrap();
+        let cmd = build_remote_claude_command(&win(), "C:/Users/O'Brien/proj", &[("TOKEN", "it's")], &[], true).unwrap();
         let script = decode_encoded_command(&cmd);
         // PowerShell 单引号字符串里 ' 要写成 ''，否则路径/变量值能截断字符串注入命令
         assert!(script.contains(r"Set-Location -LiteralPath 'C:\Users\O''Brien\proj'"));
         assert!(script.contains("$env:TOKEN = 'it''s'"));
         // 其余远端脚本都带上 ASCII JSON 辅助函数
-        assert!(decode_encoded_command(&powershell_command("x")).starts_with(PS_ASCII_HELPER));
+        assert!(decode_encoded_command(&powershell_command(&win(), "x")).starts_with(PS_ASCII_HELPER));
     }
 
     #[test]

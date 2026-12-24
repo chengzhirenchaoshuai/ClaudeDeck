@@ -126,6 +126,7 @@ pub(crate) async fn start_claude_session(
             remote_env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "true"));
         }
         let remote_cmd = commands::remote::build_remote_claude_command(
+            &host,
             &remote_path,
             &remote_env,
             &remote_args,
