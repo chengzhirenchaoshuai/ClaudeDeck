@@ -2142,24 +2142,25 @@ pub async fn test_remote_connection(id: String) -> Result<Value, String> {
     set_host_platform(&id, platform)?;
     host.platform = Some(platform.to_string());
 
-    let mut pwsh_version: Option<String> = None;
-    let (version, stderr, code) = if host.is_linux() {
-        // 和启动会话一样经 sh 执行；pwsh 版本另起一行带前缀输出，便于区分
+    // 各项结果按行带前缀输出，便于区分。登录状态取自 `claude auth status` 的 JSON，
+    // 只在远端截出 loggedIn 一项，账号邮箱等其余字段不传回本机。
+    let (stdout, stderr, code) = if host.is_linux() {
+        // 和启动会话一样经 sh 执行
         let script = "echo \"CLAUDE:$(claude --version)\"\n\
+            echo \"AUTH:$(claude auth status 2>/dev/null | grep -o '\"loggedIn\": *[a-z]*')\"\n\
             if command -v pwsh >/dev/null 2>&1; then echo \"PWSH:$(pwsh -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')\"; fi\n";
-        let (stdout, stderr, code) = run_remote(&host, &encode_sh(script), Duration::from_secs(30)).await?;
-        let field = |prefix: &str| {
-            stdout.lines().find_map(|l| l.trim().strip_prefix(prefix).map(|v| v.trim().to_string()))
-        };
-        pwsh_version = field("PWSH:").filter(|v| !v.is_empty());
-        (field("CLAUDE:").unwrap_or_default(), stderr, code)
+        run_remote(&host, &encode_sh(script), Duration::from_secs(30)).await?
     } else {
         // 启动 claude 时显式调用 powershell -EncodedCommand，不依赖远端账户的默认 shell 是 cmd
         // 还是 PowerShell，这里也用同样的方式探测，结果才能真实反映实际能不能连上。
-        let (stdout, stderr, code) =
-            run_remote(&host, &powershell_command(&host, "& claude --version"), Duration::from_secs(30)).await?;
-        (stdout.trim().to_string(), stderr, code)
+        let script = "$v = & claude --version\n\"CLAUDE:$v\"\n\
+            try { $a = (& claude auth status 2>$null | Out-String) | ConvertFrom-Json; \"AUTH:loggedIn: $($a.loggedIn)\" } catch {}\n";
+        run_remote(&host, &powershell_command(&host, script), Duration::from_secs(30)).await?
     };
+    let field = |prefix: &str| stdout.lines().find_map(|l| l.trim().strip_prefix(prefix).map(|v| v.trim().to_string()));
+    let version = field("CLAUDE:").unwrap_or_default();
+    let pwsh_version = if host.is_linux() { field("PWSH:").filter(|v| !v.is_empty()) } else { None };
+    let logged_in = field("AUTH:").and_then(|v| parse_logged_in(&v));
     let ok = code == 0 && !version.is_empty();
     let platform_label = if host.is_linux() { "Linux" } else { "Windows" };
     let message = if ok {
@@ -2182,7 +2183,18 @@ pub async fn test_remote_connection(id: String) -> Result<Value, String> {
         "message": message,
         "platform": platform,
         "pwshVersion": pwsh_version,
+        "loggedIn": logged_in,
     }))
+}
+
+/// 解析测试连接脚本输出的 `loggedIn: true` / `"loggedIn": false`；取不到时返回 None（旧版 claude 没有 auth status）
+fn parse_logged_in(v: &str) -> Option<bool> {
+    let value = v.rsplit(':').next()?.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2429,6 +2441,15 @@ mod tests {
         assert_eq!(to_uri("w", r"C:\Users\me"), "ssh://w/C:/Users/me");
         let (_, p) = parse_remote_uri(&to_uri("gc", "/workspace/a b")).unwrap();
         assert_eq!(native_path(&p), "/workspace/a b");
+    }
+
+    #[test]
+    fn logged_in_parsing() {
+        assert_eq!(parse_logged_in("\"loggedIn\": true"), Some(true));
+        assert_eq!(parse_logged_in("\"loggedIn\":false"), Some(false));
+        assert_eq!(parse_logged_in("loggedIn: True"), Some(true));
+        assert_eq!(parse_logged_in(""), None);
+        assert_eq!(parse_logged_in("loggedIn: "), None);
     }
 
     #[test]

@@ -106,6 +106,8 @@ export interface RemoteTestResult {
   platform?: RemotePlatform;
   /** Linux 远端的 PowerShell 7 版本，没装为 null */
   pwshVersion?: string | null;
+  /** 远端 `claude auth status` 的登录状态；旧版 claude 取不到时为 null */
+  loggedIn?: boolean | null;
 }
 
 /** 远端 Claude 配置的只读快照（密钥已在后端脱敏） */

@@ -6,6 +6,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore } from '../../stores/usageStore';
 import { startRemoteProject } from '../../lib/remote';
 import { useT } from '../../lib/i18n';
+import { RemoteErrorText } from './RemoteErrorText';
 
 const INPUT_CLS = `w-full px-2.5 py-1.5 rounded border border-border-subtle bg-bg-secondary
   text-xs text-text-primary placeholder:text-text-tertiary outline-none focus:border-accent`;
@@ -307,14 +308,17 @@ export function RemoteTab() {
               </div>
             </div>
 
-            {result && (
-              <div className={`text-xs ${typeof result !== 'string' && result.ok ? 'text-green-600' : 'text-red-500'}`}>
-                {typeof result === 'string' ? result : result.message}
-              </div>
-            )}
-            {remoteErrors[host.id] && (
-              <div className="text-xs text-red-500">{remoteErrors[host.id]}</div>
-            )}
+            {result && (typeof result !== 'string' && result.ok ? (
+              <>
+                <div className="text-xs text-green-600">{result.message}</div>
+                {result.loggedIn === false && (
+                  <div className="text-xs text-amber-600">{t('remote.notLoggedIn')}</div>
+                )}
+              </>
+            ) : (
+              <RemoteErrorText raw={typeof result === 'string' ? result : result.message} />
+            ))}
+            {remoteErrors[host.id] && <RemoteErrorText raw={remoteErrors[host.id]} />}
 
             <div className="flex items-center gap-2">
               <input className={INPUT_CLS}

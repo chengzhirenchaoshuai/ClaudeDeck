@@ -1,0 +1,47 @@
+/**
+ * 远程错误提示：按 ssh / 远端 shell 的原始报错（多为英文或远端系统语言）匹配常见原因，
+ * 返回 i18n 词条 key。界面上提示和原始报错一起显示，原始报错不丢。
+ */
+
+export type RemoteErrorKey =
+  | 'remote.err.passphrase'
+  | 'remote.err.publickey'
+  | 'remote.err.hostKeyChanged'
+  | 'remote.err.hostKeyUnknown'
+  | 'remote.err.refused'
+  | 'remote.err.resolve'
+  | 'remote.err.timeout'
+  | 'remote.err.pwshMissing'
+  | 'remote.err.powershellMissing'
+  | 'remote.err.claudeMissing'
+  | 'remote.err.cdFailed';
+
+/** 按顺序匹配，先匹配 ssh 自身的错误，再匹配远端命令的错误 */
+const RULES: [RegExp, RemoteErrorKey][] = [
+  [/passphrase/i, 'remote.err.passphrase'],
+  [/REMOTE HOST IDENTIFICATION HAS CHANGED/i, 'remote.err.hostKeyChanged'],
+  [/Host key verification failed|No .* host key is known/i, 'remote.err.hostKeyUnknown'],
+  [/Permission denied \(/i, 'remote.err.publickey'],
+  [/Connection refused/i, 'remote.err.refused'],
+  [/Could not resolve hostname|Name or service not known/i, 'remote.err.resolve'],
+  [/timed out|连接超时/i, 'remote.err.timeout'],
+  // sh：「pwsh: not found」「sh: 1: pwsh: not found」；bash：「pwsh: command not found」
+  [/\bpwsh\b[^\n]*not found/i, 'remote.err.pwshMissing'],
+  [/\bpowershell\b[^\n]*not found/i, 'remote.err.powershellMissing'],
+  // PowerShell 的报错正文随系统语言变化，中文 Windows 上经 ssh 传回来还是 GBK，本端按 UTF-8 解码后是乱码；
+  // 「(claude:String) [], CommandNotFoundException」这类分类信息不随语言变化，靠它识别
+  [
+    /\bclaude: [^\n]*not found|\(claude:String\)[^\n]*CommandNotFoundException|The term 'claude' is not recognized|'claude' is not recognized/i,
+    'remote.err.claudeMissing',
+  ],
+  [/can't cd|cd: [^\n]*(No such file or directory|Permission denied|Not a directory)|PathNotFound,Microsoft\.PowerShell\.Commands\.SetLocationCommand/i, 'remote.err.cdFailed'],
+];
+
+/** 认得出原因时返回词条 key，否则返回 null */
+export function explainRemoteError(raw: string | null | undefined): RemoteErrorKey | null {
+  if (!raw) return null;
+  for (const [re, key] of RULES) {
+    if (re.test(raw)) return key;
+  }
+  return null;
+}

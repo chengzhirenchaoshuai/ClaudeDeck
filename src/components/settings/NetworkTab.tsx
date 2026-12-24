@@ -4,6 +4,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { bridge, type NetGuardStatus } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
 import { Row, Section, Toggle } from './GeneralTab';
+import { RemoteErrorText } from './RemoteErrorText';
 
 type T = ReturnType<typeof useT>;
 
@@ -172,7 +173,9 @@ function StatusSection({ title, load, recheckKey, remote = false, inRemoteEnv = 
         </button>
       </div>
       <div className="rounded-xl border border-border-subtle px-4 divide-y divide-border-subtle">
-        {error && <div className="py-3 text-[12px] text-red-500 break-words">{error}</div>}
+        {error && (remote
+          ? <RemoteErrorText raw={error} className="py-3 text-[12px]" />
+          : <div className="py-3 text-[12px] text-red-500 break-words">{error}</div>)}
         {!status && !error && <div className="py-3 text-[12px] text-text-tertiary">{t('net.checking')}</div>}
         {status && (
           <>
