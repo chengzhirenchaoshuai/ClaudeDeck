@@ -126,14 +126,19 @@ export interface RemoteHost {
 export interface RemoteTestResult {
   ok: boolean;
   claudeVersion: string;
-  /** 失败类别：ssh 自身出错 / 远端是 macOS / 远端命令失败 / 命令成功但没拿到 claude 版本 */
-  errorKind?: 'ssh' | 'macos' | 'exit' | 'noVersion' | null;
+  /**
+   * 失败类别：ssh 自身出错 / 远端是 macOS / Windows 远端找不到 powershell /
+   * 远端命令失败 / 命令成功但没拿到 claude 版本
+   */
+  errorKind?: 'ssh' | 'macos' | 'noPowershell' | 'exit' | 'noVersion' | null;
   exitCode?: number;
   /** 失败时远端原始的 stderr，可能为空；成功时为空 */
   message: string;
   /** 识别出的远端平台（SSH 没连上时没有） */
   platform?: RemotePlatform;
-  /** Linux 远端的 PowerShell 7 版本，没装为 null */
+  /** 远端系统名称：Linux 发行版（如 Debian GNU/Linux 13）或 Windows 版本，取不到为 null */
+  os?: string | null;
+  /** 远端 PowerShell 版本：Linux 是可选的 pwsh（没装为 null），Windows 是必需的 powershell */
   pwshVersion?: string | null;
   /** 远端 `claude auth status` 的登录状态；旧版 claude 取不到时为 null */
   loggedIn?: boolean | null;

@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { bridge } from '../../lib/tauri-bridge';
-import type { RemoteHost, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform } from '../../lib/tauri-bridge';
+import type {
+  RemoteHost, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform, NetGuardStatus,
+} from '../../lib/tauri-bridge';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore } from '../../stores/usageStore';
 import { startRemoteProject } from '../../lib/remote';
 import { useT } from '../../lib/i18n';
 import { RemoteErrorText } from './RemoteErrorText';
+import { buildTestSteps } from './remote-test-steps';
+import type { StepLevel, TestStep } from './remote-test-steps';
 
 const INPUT_CLS = `w-full px-2.5 py-1.5 rounded border border-border-subtle bg-bg-secondary
   text-xs text-text-primary placeholder:text-text-tertiary outline-none focus:border-accent`;
@@ -26,28 +30,36 @@ const EMPTY_FORM = {
 
 const NETWORKS: RemoteNetwork[] = ['auto', 'transparent', 'fixed'];
 
-type T = (key: string) => string;
+const STEP_ICON: Record<StepLevel, { icon: string; cls: string }> = {
+  ok: { icon: '✓', cls: 'text-green-600' },
+  warn: { icon: '!', cls: 'text-amber-600' },
+  bad: { icon: '✗', cls: 'text-red-500' },
+  skip: { icon: '–', cls: 'text-text-tertiary' },
+  pending: { icon: '…', cls: 'text-text-tertiary' },
+};
 
-/** 测试连接成功的说明：平台、claude 版本，Linux 另说明 pwsh 情况 */
-function testOkText(r: RemoteTestResult, t: T): string {
-  const platform = t(`remote.platform.${r.platform ?? 'windows'}`);
-  let text = t('remote.testOk').replace('{platform}', platform).replace('{version}', r.claudeVersion);
-  if (r.platform === 'linux') {
-    // 两条词条开头自带分隔标点（中文全角、英文半角）
-    text += r.pwshVersion ? t('remote.testPwsh').replace('{version}', r.pwshVersion) : t('remote.testNoPwsh');
-  }
-  return text;
-}
-
-/** 测试连接失败：有远端原始报错就显示它（RemoteErrorText 会补上原因提示），没有时按类别说明 */
-function testFailText(r: RemoteTestResult, t: T): string {
-  if (r.message) return r.message;
-  switch (r.errorKind) {
-    case 'macos': return t('remote.testMacos');
-    case 'ssh': return t('remote.testSshFailed');
-    case 'noVersion': return t('remote.err.claudeMissing');
-    default: return t('remote.testExitCode').replace('{code}', String(r.exitCode ?? ''));
-  }
+/** 测试连接的分步结果：每步一行，失败的步骤下面显示原始报错和原因提示 */
+function TestSteps({ steps }: { steps: TestStep[] }) {
+  const t = useT();
+  return (
+    <div className="space-y-1">
+      {steps.map((s) => {
+        const { icon, cls } = STEP_ICON[s.level];
+        return (
+          <div key={s.key} className="text-xs">
+            <div className="flex gap-2">
+              <span className={`w-3 shrink-0 text-center font-medium ${cls}`}>{icon}</span>
+              <span className={s.level === 'skip' ? 'text-text-tertiary' : 'text-text-secondary'}>
+                {t(`remote.step.${s.key}`)}
+              </span>
+              {s.detail && <span className="text-text-muted break-all">{s.detail}</span>}
+            </div>
+            {s.error && <div className="ml-5 mt-0.5"><RemoteErrorText raw={s.error} /></div>}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 /** 切换到该主机（远程模式），在指定远端目录新建对话，并关闭设置面板 */
@@ -66,6 +78,8 @@ export function RemoteTab() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, RemoteTestResult | string>>({});
+  // 测试连接里「网络」一步的结果：没有键表示还在检测，字符串表示检测失败
+  const [netResults, setNetResults] = useState<Record<string, NetGuardStatus | string>>({});
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [configs, setConfigs] = useState<Record<string, RemoteConfig | string>>({});
   const [readingConfig, setReadingConfig] = useState<string | null>(null);
@@ -108,6 +122,7 @@ export function RemoteTab() {
       if (editingId) {
         // 连接目标可能已换成另一台机器，之前的测试结果、配置和用量都不再可信
         setTestResults((prev) => { const next = { ...prev }; delete next[editingId]; return next; });
+        setNetResults((prev) => { const next = { ...prev }; delete next[editingId]; return next; });
         setConfigs((prev) => { const next = { ...prev }; delete next[editingId]; return next; });
         useUsageStore.getState().clearRemote(editingId);
       }
@@ -150,8 +165,10 @@ export function RemoteTab() {
 
   const handleTest = async (id: string) => {
     setTesting(id);
+    setNetResults((prev) => { const next = { ...prev }; delete next[id]; return next; });
+    let result: RemoteTestResult;
     try {
-      const result = await bridge.testRemoteConnection(id);
+      result = await bridge.testRemoteConnection(id);
       setTestResults((prev) => ({ ...prev, [id]: result }));
       // 后端已把识别出的平台写回配置；平台变了要重新读主机列表和远程会话（之前按错误的平台读取会失败）
       const before = hosts.find((h) => h.id === id)?.platform ?? 'windows';
@@ -161,9 +178,14 @@ export function RemoteTab() {
       }
     } catch (e) {
       setTestResults((prev) => ({ ...prev, [id]: String(e) }));
+      return;
     } finally {
       setTesting(null);
     }
+    // 前面各步都通过后，再按主机的网络方式检测能否访问 Anthropic
+    if (!result.ok) return;
+    const net = await bridge.getRemoteNetStatus(id).catch((e) => String(e));
+    setNetResults((prev) => ({ ...prev, [id]: net }));
   };
 
   const handleReadConfig = async (id: string) => {
@@ -332,16 +354,7 @@ export function RemoteTab() {
               </div>
             </div>
 
-            {result && (typeof result !== 'string' && result.ok ? (
-              <>
-                <div className="text-xs text-green-600">{testOkText(result, t)}</div>
-                {result.loggedIn === false && (
-                  <div className="text-xs text-amber-600">{t('remote.notLoggedIn')}</div>
-                )}
-              </>
-            ) : (
-              <RemoteErrorText raw={typeof result === 'string' ? result : testFailText(result, t)} />
-            ))}
+            {result && <TestSteps steps={buildTestSteps(result, netResults[host.id], t)} />}
             {remoteErrors[host.id] && <RemoteErrorText raw={remoteErrors[host.id]} />}
 
             <div className="flex items-center gap-2">

@@ -2152,7 +2152,9 @@ pub async fn test_remote_connection(id: String) -> Result<Value, String> {
     // 所以远端版本低于 2.1.325 时不查，登录状态按未知处理。
     let (stdout, stderr, code) = if host.is_linux() {
         // 和启动会话一样经 sh 执行；有 timeout 命令时给 auth status 限时 15 秒
-        let script = r#"v=$(claude --version)
+        // OS 行：发行版名称（在子 shell 里读 os-release，不污染后面的变量）
+        let script = r#"echo "OS:$( . /etc/os-release 2>/dev/null; printf %s "${PRETTY_NAME:-}" )"
+v=$(claude --version)
 echo "CLAUDE:$v"
 if printf '%s\n' "$v" | awk -F. '{ exit !($1 > 2 || ($1 == 2 && ($2 > 1 || ($2 == 1 && $3 + 0 >= 325)))) }'; then
   t=; if command -v timeout >/dev/null 2>&1; then t='timeout 15'; fi
@@ -2164,7 +2166,11 @@ if command -v pwsh >/dev/null 2>&1; then echo "PWSH:$(pwsh -NoProfile -NonIntera
     } else {
         // 启动 claude 时显式调用 powershell -EncodedCommand，不依赖远端账户的默认 shell 是 cmd
         // 还是 PowerShell，这里也用同样的方式探测，结果才能真实反映实际能不能连上。
-        let script = r#"$v = & claude --version
+        // PS 行：脚本能跑到这里就说明 powershell 可用；OS 行：系统名称会随语言本地化（如“专业版”），
+        // 经 Out-AsciiJson 转成纯 ASCII 的 JSON 字符串输出，避免经 ssh 传回时按系统代码页乱码
+        let script = r#""PS:$($PSVersionTable.PSVersion)"
+try { "OS:" + (Out-AsciiJson (ConvertTo-Json -Compress ([string](Get-CimInstance Win32_OperatingSystem).Caption))) } catch {}
+$v = & claude --version
 "CLAUDE:$v"
 if ("$v" -match '^\d+\.\d+\.\d+' -and [version]$Matches[0] -ge [version]'2.1.325') {
   try { $a = (& claude auth status --json 2>$null | Out-String) | ConvertFrom-Json; "AUTH:loggedIn: $($a.loggedIn)" } catch {}
@@ -2174,11 +2180,22 @@ if ("$v" -match '^\d+\.\d+\.\d+' -and [version]$Matches[0] -ge [version]'2.1.325
     };
     let field = |prefix: &str| stdout.lines().find_map(|l| l.trim().strip_prefix(prefix).map(|v| v.trim().to_string()));
     let version = field("CLAUDE:").unwrap_or_default();
-    let pwsh_version = if host.is_linux() { field("PWSH:").filter(|v| !v.is_empty()) } else { None };
+    // 远端 PowerShell 版本：Linux 是可选的 pwsh，Windows 是必需的 powershell（PS 行）
+    let ps_version = field(if host.is_linux() { "PWSH:" } else { "PS:" }).filter(|v| !v.is_empty());
+    let os = field("OS:").and_then(|v| parse_os_name(&v));
     let logged_in = field("AUTH:").and_then(|v| parse_logged_in(&v));
     let ok = code == 0 && !version.is_empty();
-    // 退出码为 0 但没拿到版本：sh 脚本里 claude 找不到时 echo 照样成功
-    let error_kind = if ok { None } else if code == 0 { Some("noVersion") } else { Some("exit") };
+    let error_kind = if ok {
+        None
+    } else if !host.is_linux() && ps_version.is_none() {
+        // Windows 上脚本一行都没跑起来：远端找不到 powershell（多半是平台设错，或者远端不是 Windows）
+        Some("noPowershell")
+    } else if code == 0 {
+        // 退出码为 0 但没拿到版本：sh 脚本里 claude 找不到时 echo 照样成功
+        Some("noVersion")
+    } else {
+        Some("exit")
+    };
     Ok(json!({
         "ok": ok,
         "claudeVersion": version,
@@ -2186,9 +2203,17 @@ if ("$v" -match '^\d+\.\d+\.\d+' -and [version]$Matches[0] -ge [version]'2.1.325
         "exitCode": code,
         "message": if ok { "" } else { stderr.trim() },
         "platform": platform,
-        "pwshVersion": pwsh_version,
+        "os": os,
+        "pwshVersion": ps_version,
         "loggedIn": logged_in,
     }))
+}
+
+/// 测试连接脚本的 OS 行：Windows 输出的是 JSON 字符串（非 ASCII 已转义），Linux 是原文；空的返回 None
+fn parse_os_name(v: &str) -> Option<String> {
+    let name = if v.starts_with('"') { serde_json::from_str::<String>(v).ok()? } else { v.to_string() };
+    let name = name.trim().to_string();
+    (!name.is_empty()).then_some(name)
 }
 
 /// 解析测试连接脚本输出的 `loggedIn: true` / `"loggedIn": false`；取不到时返回 None（旧版 claude 没有 auth status）
@@ -2441,6 +2466,14 @@ mod tests {
         assert_eq!(to_uri("w", r"C:\Users\me"), "ssh://w/C:/Users/me");
         let (_, p) = parse_remote_uri(&to_uri("gc", "/workspace/a b")).unwrap();
         assert_eq!(native_path(&p), "/workspace/a b");
+    }
+
+    #[test]
+    fn os_name_parsing() {
+        assert_eq!(parse_os_name(r#""Microsoft Windows 10 \u4e13\u4e1a\u7248""#).as_deref(), Some("Microsoft Windows 10 专业版"));
+        assert_eq!(parse_os_name("Debian GNU/Linux 12 (bookworm)").as_deref(), Some("Debian GNU/Linux 12 (bookworm)"));
+        assert_eq!(parse_os_name(""), None);
+        assert_eq!(parse_os_name(r#""""#), None);
     }
 
     #[test]

@@ -20,8 +20,8 @@ function Muted({ children }: { children: ReactNode }) {
   return <span className="text-[12px] text-text-secondary">{children}</span>;
 }
 
-/** 把经代理访问 Anthropic 的结果翻译成结论 */
-function apiVerdict(api: NetGuardStatus['api'], t: T): { level: 'ok' | 'warn' | 'bad'; text: string } {
+/** 把经代理访问 Anthropic 的结果翻译成结论（远程主机页的分步测试也用） */
+export function apiVerdict(api: NetGuardStatus['api'], t: T): { level: 'ok' | 'warn' | 'bad'; text: string } {
   if (!api) return { level: 'warn', text: t('net.apiSkipped') };
   if (api.status === 403) return { level: 'bad', text: t('net.api403') };
   if (api.status !== null) {
