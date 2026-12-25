@@ -121,6 +121,19 @@ export function isRelativePath(path: string): boolean {
   return !/^[a-zA-Z]:[\\/]/.test(path) && !/^[\\/]/.test(path) && !path.startsWith('ssh://');
 }
 
+/** 只有文件名、不带任何目录（CLAUDE.md）：不知道指哪个目录，按 base 拼出来的只是猜测 */
+export function isBareFileName(path: string): boolean {
+  return !/[\\/]/.test(path);
+}
+
+/**
+ * Linux 远端会话里出现的 Windows 盘符路径（F:\x\a.md）：说的是别的机器上的文件，
+ * 去远端查必然不存在，不能当成会话文件。linuxRemote 为当前会话是否在 Linux 远端。
+ */
+export function isForeignDrivePath(path: string, linuxRemote: boolean): boolean {
+  return linuxRemote && /^[a-zA-Z]:[\\/]/.test(path);
+}
+
 /**
  * 行内代码里的相对目录：以斜杠结尾、至少两段之一是目录名，如 src/components/、docs\设计\。
  * 不以斜杠结尾的相对路径和普通单词分不开，不认。

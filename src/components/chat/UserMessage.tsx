@@ -31,21 +31,22 @@ function getFileExt(name: string): string {
 
 /** Render a single backtick-inner segment: file path → clickable chip, else → inline code */
 function renderCodeSegment(inner: string, key: number, base: string): ReactNode {
+  const plain = (
+    <code key={key} className="px-1.5 py-0.5 mx-0.5 rounded-md text-[13px]
+      bg-white/15 border border-white/20 font-mono">
+      {inner}
+    </code>
+  );
   const filePath = parseInlineFilePath(inner);
   if (filePath) {
-    return <FileChip key={key} path={filePath.path} line={filePath.line} base={base} copyText={inner} variant="user" />;
+    return <FileChip key={key} path={filePath.path} line={filePath.line} base={base} copyText={inner} plain={plain} variant="user" />;
   }
   // 本机目录路径（绝对，或以斜杠结尾的相对目录）：点击在资源管理器中打开（远程会话里的路径在远端，不处理）
   const dirPath = parseInlineDirPath(inner) ?? parseInlineRelativeDirPath(inner);
   if (dirPath && isLocalSessionFile(resolveSessionPath(dirPath, base))) {
     return <InlineDirChip key={key} path={dirPath} base={base} copyText={inner} variant="user" />;
   }
-  return (
-    <code key={key} className="px-1.5 py-0.5 mx-0.5 rounded-md text-[13px]
-      bg-white/15 border border-white/20 font-mono">
-      {inner}
-    </code>
-  );
+  return plain;
 }
 
 /** Parse backtick-wrapped segments in user text into styled inline code elements.

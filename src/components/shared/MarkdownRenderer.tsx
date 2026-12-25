@@ -679,7 +679,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, classN
       const text = extractText(children).trim();
       const filePath = parseInlineFilePath(text);
       if (filePath) {
-        return <FileChip path={filePath.path} line={filePath.line} base={resolveBase} copyText={text} />;
+        return <FileChip path={filePath.path} line={filePath.line} base={resolveBase} copyText={text} plain={<code>{children}</code>} />;
       }
       // 本机目录路径（绝对，或以斜杠结尾的相对目录）：点击在资源管理器中打开（远程会话里的路径在远端，不处理）
       const dirPath = parseInlineDirPath(text) ?? parseInlineRelativeDirPath(text);

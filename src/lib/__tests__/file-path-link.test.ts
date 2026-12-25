@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { findPathsBySuffix, isRelativePath, parseInlineDirPath, parseInlineFilePath, parseInlineRelativeDirPath, parsePathListBlock, resolveSessionPath, wrapBareFilePaths } from '../file-path-link';
+import { findPathsBySuffix, isBareFileName, isForeignDrivePath, isRelativePath, parseInlineDirPath, parseInlineFilePath, parseInlineRelativeDirPath, parsePathListBlock, resolveSessionPath, wrapBareFilePaths } from '../file-path-link';
 
 describe('parseInlineFilePath', () => {
   it('识别原先漏掉的路径（例子取自真实会话）', () => {
@@ -224,5 +224,22 @@ describe('parsePathListBlock', () => {
     ]) {
       expect(parsePathListBlock(s), s).toBeNull();
     }
+  });
+});
+
+describe('不当成链接的路径', () => {
+  it('isBareFileName 只认不带目录的文件名', () => {
+    expect(isBareFileName('CLAUDE.md')).toBe(true);
+    for (const p of ['./CLAUDE.md', 'docs/a.md', 'docs\\a.md', '/tmp/a.md', 'F:\\a.md']) {
+      expect(isBareFileName(p), p).toBe(false);
+    }
+  });
+
+  it('isForeignDrivePath 只在 Linux 远端会话里认盘符路径', () => {
+    expect(isForeignDrivePath('F:\\AI\\CLAUDE.md', true)).toBe(true);
+    expect(isForeignDrivePath('F:/AI/CLAUDE.md', true)).toBe(true);
+    expect(isForeignDrivePath('F:\\AI\\CLAUDE.md', false)).toBe(false);
+    expect(isForeignDrivePath('/config/.claude/CLAUDE.md', true)).toBe(false);
+    expect(isForeignDrivePath('CLAUDE.md', true)).toBe(false);
   });
 });
