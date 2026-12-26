@@ -1,11 +1,17 @@
 // 输入栏工具行上的小控件：思考等级选择器、计划面板开关。
 import { useState, useRef, useEffect } from 'react';
 import { useActiveTab } from '../../stores/chatStore';
-import { THINKING_LEVELS as THINK_LEVELS, useSettingsStore } from '../../stores/settingsStore';
+import { CLI_DEFAULT, THINKING_LEVELS as THINK_LEVELS, useSettingsStore } from '../../stores/settingsStore';
 import { useT } from '../../lib/i18n';
 import { useProviderStore } from '../../stores/providerStore';
-import { PROVIDER_PRESETS } from '../../lib/provider-presets';
+import { resolveThinkingLevelForProvider, thinkingOptions } from '../../lib/api-provider';
 import { usePlanPanelStore } from './PlanPanel';
+
+/** 思考菜单底部的说明 */
+const THINK_NOTES = {
+  ignored: 'think.providerIgnored',
+  unknown: 'think.providerUnknown',
+} as const;
 
 /** Thinking effort level selector dropdown for the toolbar */
 export function ThinkLevelSelector({ disabled = false }: { disabled?: boolean }) {
@@ -15,12 +21,14 @@ export function ThinkLevelSelector({ disabled = false }: { disabled?: boolean })
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  const thinkingSupport = useProviderStore((s) => {
-    if (!s.activeProviderId) return 'full';
-    const provider = s.providers.find((p) => p.id === s.activeProviderId);
-    if (!provider?.preset) return 'unknown';
-    return PROVIDER_PRESETS.find((p) => p.id === provider.preset)?.thinkingSupport ?? 'unknown';
-  });
+  // 可选档位和实际生效的档位取决于服务商、模型、是否远程项目，这几项变了要重新计算
+  const selectedModel = useSettingsStore((s) => s.selectedModel);
+  useSettingsStore((s) => s.workingDirectory);
+  useProviderStore((s) => s.activeProviderId);
+  useProviderStore((s) => s.providers);
+  const { levels, note, viaProvider } = thinkingOptions(selectedModel);
+  // 显示实际生效的档位：选的档位当前模型不支持时会换成别的档，不改用户的选择，切回去仍是原来的
+  const effective = resolveThinkingLevelForProvider(selectedModel, thinkingLevel);
 
   useEffect(() => {
     if (!open) return;
@@ -31,8 +39,9 @@ export function ThinkLevelSelector({ disabled = false }: { disabled?: boolean })
     return () => document.removeEventListener('mousedown', handler);
   }, [open]);
 
-  const isOff = thinkingLevel === 'off';
-  const current = THINK_LEVELS.find((l) => l.id === thinkingLevel) || THINK_LEVELS[0];
+  const isOff = effective === 'off';
+  const current = THINK_LEVELS.find((l) => l.id === effective) || THINK_LEVELS[0];
+  const labelOf = (l: typeof current) => t(viaProvider && l.id === CLI_DEFAULT ? 'think.default' : l.labelKey);
 
   return (
     <div ref={ref} className={`relative flex-shrink-0 ${disabled ? 'opacity-40 pointer-events-none' : ''}`}>
@@ -51,7 +60,7 @@ export function ThinkLevelSelector({ disabled = false }: { disabled?: boolean })
           <path d="M5.5 9.5C5.5 11.5 6 13 8 13s2.5-1.5 2.5-3.5" />
           <path d="M6.5 14h3" />
         </svg>
-        <span className="font-medium">{t(current.labelKey)}</span>
+        <span className="font-medium">{labelOf(current)}</span>
         <svg width="8" height="8" viewBox="0 0 8 8" fill="none"
           stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"
           className={`transition-transform duration-150 ${open ? 'rotate-180' : ''}`}>
@@ -63,8 +72,8 @@ export function ThinkLevelSelector({ disabled = false }: { disabled?: boolean })
         <div className="absolute bottom-full left-0 mb-1 min-w-[140px]
           bg-bg-card border border-border-subtle rounded-lg shadow-lg
           py-1 z-50 animate-fade-in">
-          {THINK_LEVELS.map((level) => {
-            const isActive = level.id === thinkingLevel;
+          {THINK_LEVELS.filter((l) => levels.includes(l.id)).map((level) => {
+            const isActive = level.id === effective;
             return (
               <button
                 key={level.id}
@@ -76,7 +85,7 @@ export function ThinkLevelSelector({ disabled = false }: { disabled?: boolean })
                     : 'text-text-muted hover:text-text-primary hover:bg-bg-secondary'
                   }`}
               >
-                {t(level.labelKey)}
+                {labelOf(level)}
                 {isActive && (
                   <svg width="10" height="10" viewBox="0 0 12 12" fill="none"
                     stroke="currentColor" strokeWidth="1.5" className="ml-auto">
@@ -86,9 +95,9 @@ export function ThinkLevelSelector({ disabled = false }: { disabled?: boolean })
               </button>
             );
           })}
-          {thinkingSupport === 'ignored' && (
-            <div className="px-3 py-1.5 text-[10px] text-text-tertiary border-t border-border-subtle mt-1">
-              {t('think.providerIgnored')}
+          {note && (
+            <div className="max-w-[200px] px-3 py-1.5 text-[10px] text-text-tertiary border-t border-border-subtle mt-1">
+              {t(THINK_NOTES[note])}
             </div>
           )}
         </div>

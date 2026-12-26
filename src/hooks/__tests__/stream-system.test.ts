@@ -5,6 +5,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { CLI_DEFAULT, useSettingsStore } from '../../stores/settingsStore';
 import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { handleSystemMessage } from '../stream/handlers/system';
+import { forgetStdinSource, markStdinSource } from '../../lib/cli-source';
 import type { SystemMessage } from '../../lib/stream-message';
 import { makeContext, tabOf } from './stream-test-utils';
 
@@ -24,10 +25,21 @@ describe('handleSystemMessage', () => {
   });
 
   it('init：记下模型；以 CLI 默认启动时同时记住 CLI 实际选的模型', () => {
+    useSettingsStore.setState({ lastCliModels: {} });
     useChatStore.getState().setSessionMeta(TAB, { spawnedModel: CLI_DEFAULT });
-    handleSystemMessage(ctx, system('init', { model: 'claude-opus-5-5' }));
+    const stdin = 'desk_source_test';
+    const src = { ...ctx, msgStdinId: stdin };
+    // 来源没有记录时不猜
+    handleSystemMessage(src, system('init', { model: 'claude-opus-5-5' }));
     expect(tabOf(TAB).sessionMeta.model).toBe('claude-opus-5-5');
-    expect(useSettingsStore.getState().lastCliModel).toBe('claude-opus-5-5');
+    expect(useSettingsStore.getState().lastCliModels).toEqual({});
+    // 本机和远程各记各的
+    markStdinSource(stdin, 'F:/p', undefined);
+    handleSystemMessage(src, system('init', { model: 'claude-opus-5-5' }));
+    markStdinSource(stdin, 'ssh://gc/workspace/p', 'some-provider');
+    handleSystemMessage(src, system('init', { model: 'claude-sonnet-5-5' }));
+    expect(useSettingsStore.getState().lastCliModels).toEqual({ local: 'claude-opus-5-5', 'host:gc': 'claude-sonnet-5-5' });
+    forgetStdinSource(stdin);
   });
 
   it('error：在对话里显示错误，不静默丢弃', () => {

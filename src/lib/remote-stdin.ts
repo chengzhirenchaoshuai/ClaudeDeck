@@ -5,6 +5,7 @@
  * 记录同时存进 sessionStorage：页面刷新后后端进程还在，重新接上时仍认得出哪些是远程的；应用重启后清空。
  * 不引用 tauri-bridge，避免循环依赖。
  */
+import { forgetStdinSource } from './cli-source';
 import { explainRemoteError, type RemoteErrorKey } from './remote-error';
 
 const STORAGE_KEY = 'claudedeck_remote_stdins';
@@ -52,9 +53,10 @@ export function remoteHintOnce(stdinId: string, line: string): RemoteErrorKey | 
   return key;
 }
 
-/** 进程退出时调用：清掉远程标记和提示记录 */
+/** 进程退出时调用：清掉远程标记、来源和提示记录 */
 export function forgetRemoteStdin(stdinId: string | undefined): void {
   if (!stdinId) return;
+  forgetStdinSource(stdinId);
   if (remoteStdins.delete(stdinId)) save();
   hintedByStdin.delete(stdinId);
 }

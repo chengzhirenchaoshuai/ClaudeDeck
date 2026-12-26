@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { useChatStore, generateMessageId, type ChatMessage, type SessionStatus, type SessionMeta, type ActivityStatus } from '../stores/chatStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useAgentStore, resolveAgentId, getAgentDepth } from '../stores/agentStore';
+import { isProviderSource, stdinSource } from '../lib/cli-source';
 import { useRateLimitsStore } from '../stores/rateLimitsStore';
 import { noteRateLimitEvent } from './stream/usage-limit-resume';
 import type { StreamMessage } from '../lib/stream-message';
@@ -222,10 +223,13 @@ export function useStreamProcessor(config: StreamProcessorConfig) {
         break;
       case 'tool_use_summary':
         break;
-      // 5h/7d 用量是账户级数据：任何会话（含后台标签页）收到都更新同一份全局缓存
+      // 5h/7d 用量是账户级数据：任何会话（含后台标签页）收到都更新，按会话所用的账号归类
       case 'rate_limit_event':
         if (msg.rate_limit_info) {
-          useRateLimitsStore.getState().setFromEvent(msg.rate_limit_info);
+          const source = stdinSource(msgStdinId);
+          if (source && !isProviderSource(source)) {
+            useRateLimitsStore.getState().setFromEvent(source, msg.rate_limit_info);
+          }
           noteRateLimitEvent(tabId, msg.rate_limit_info);
         }
         break;

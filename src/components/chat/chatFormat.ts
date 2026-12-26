@@ -5,7 +5,11 @@ import { displayProviderModelName } from '../../lib/deepseek-models';
 /** Map raw model ID to friendly display name */
 export function getModelDisplayName(modelId: string): string {
   const option = MODEL_OPTIONS.find((m) => modelId === m.id);
-  return option?.short || displayProviderModelName(modelId);
+  if (option) return option.short;
+  // 列表里还没收录的官方模型（CLI 比应用先更新）：claude-opus-5-6[1m] → Opus 5.6 1M
+  const m = modelId.match(/^claude-(fable|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/);
+  if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}${m[4] ? ' 1M' : ''}`;
+  return displayProviderModelName(modelId);
 }
 
 /** Format token count: "3.2k" for >=1000, raw number for <1000 */

@@ -3,6 +3,7 @@ import { useChatStore, generateMessageId } from '../../../stores/chatStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { CLI_DEFAULT, useSettingsStore } from '../../../stores/settingsStore';
+import { stdinSource } from '../../../lib/cli-source';
 import { formatErrorForUser } from '../errors';
 import { persistTokenState } from '../token-state';
 import { type SystemMessage } from '../../../lib/stream-message';
@@ -15,10 +16,11 @@ export function handleSystemMessage(ctx: StreamContext, msg: SystemMessage): voi
 
   if (msg.subtype === 'init') {
     setSessionMeta({ model: msg.model });
-    // 以「CLI 默认」启动的会话：记下 CLI 实际选用的模型，供下次新会话在 CLI 上报前估算上下文窗口
+    // 以「CLI 默认」启动的会话：记下 CLI 实际选用的模型，供模型选择器显示，以及下次新会话在 CLI 上报前估算上下文窗口
     const meta = useChatStore.getState().getTab(tabId)?.sessionMeta;
     const spawned = meta?.spawnedModel ?? useSettingsStore.getState().selectedModel;
-    if (msg.model && spawned === CLI_DEFAULT) useSettingsStore.getState().setLastCliModel(msg.model);
+    const source = stdinSource(ctx.msgStdinId);
+    if (msg.model && source && spawned === CLI_DEFAULT) useSettingsStore.getState().setLastCliModel(source, msg.model);
   } else if (msg.subtype === 'error') {
     // FI-3: Surface system-level errors instead of silently dropping them
     const rawError = msg.message || msg.error || 'System error';

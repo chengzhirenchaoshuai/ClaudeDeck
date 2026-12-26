@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { resolveModelForProvider, resolveModelWithProvider, resolveThinkingLevelForProvider } from '../api-provider';
+import { resolveModelForProvider, resolveModelWithProvider, resolveThinkingLevelForProvider, thinkingOptions } from '../api-provider';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useProviderStore } from '../../stores/providerStore';
 
 describe('provider model resolution', () => {
@@ -52,5 +53,43 @@ describe('provider model resolution', () => {
 
   it('does not disable Claude thinking for the official provider', () => {
     expect(resolveThinkingLevelForProvider('claude-sonnet-4-6', 'high')).toBe('high');
+  });
+
+  describe('思考档位', () => {
+    const use = (baseUrl: string, preset?: string) => useProviderStore.setState({
+      activeProviderId: 'p',
+      providers: [{ id: 'p', name: 'P', baseUrl, preset, apiFormat: 'anthropic', modelMappings: [], createdAt: 1, updatedAt: 1 }],
+    });
+    beforeEach(() => useSettingsStore.setState({ workingDirectory: 'F:/p' }));
+
+    it('官方模型：不支持 xhigh 的去掉这一档', () => {
+      expect(thinkingOptions('claude-opus-5-5').levels).toContain('xhigh');
+      expect(thinkingOptions('claude-opus-4-6').levels).not.toContain('xhigh');
+      expect(resolveThinkingLevelForProvider('claude-opus-4-6', 'xhigh')).toBe('high');
+    });
+
+    it('DeepSeek 只有 low / high / max，自定义服务商填官方地址也一样', () => {
+      for (const preset of ['deepseek', undefined]) {
+        use('https://api.deepseek.com/anthropic', preset);
+        expect(thinkingOptions('claude-opus-5-5')).toEqual({ levels: ['cli-default', 'off', 'low', 'high', 'max'], note: null, viaProvider: true });
+        for (const [asked, actual] of [['medium', 'high'], ['xhigh', 'high'], ['low', 'low'], ['max', 'max'], ['off', 'off'], ['cli-default', 'cli-default']]) {
+          expect(resolveThinkingLevelForProvider('claude-opus-5-5', asked), asked).toBe(actual);
+        }
+      }
+    });
+
+    it('自定义服务商：档位照常可选，但标明未确认', () => {
+      use('https://example.test');
+      expect(thinkingOptions('claude-opus-5-5').note).toBe('unknown');
+      expect(resolveThinkingLevelForProvider('claude-opus-5-5', 'medium')).toBe('medium');
+    });
+
+    it('远程项目不受本机服务商影响', () => {
+      use('https://api.deepseek.com/anthropic', 'deepseek');
+      useSettingsStore.setState({ workingDirectory: 'ssh://gc/workspace/p' });
+      expect(thinkingOptions('claude-opus-5-5')).toMatchObject({ note: null, viaProvider: false });
+      expect(resolveThinkingLevelForProvider('claude-opus-5-5', 'medium')).toBe('medium');
+      useSettingsStore.setState({ workingDirectory: '' });
+    });
   });
 });

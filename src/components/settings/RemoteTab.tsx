@@ -8,6 +8,8 @@ import type {
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore } from '../../stores/usageStore';
+import { useRateLimitsStore } from '../../stores/rateLimitsStore';
+import { hostSource } from '../../lib/cli-source';
 import { startRemoteProject } from '../../lib/remote';
 import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
@@ -143,6 +145,7 @@ export function RemoteTab() {
         testRuns.current[editingId] = (testRuns.current[editingId] ?? 0) + 1;
         setConfigs((prev) => { const next = { ...prev }; delete next[editingId]; return next; });
         useUsageStore.getState().clearRemote(editingId);
+        useRateLimitsStore.getState().clear(hostSource(editingId));
       }
       setForm(null);
       setEditingId(null);

@@ -121,7 +121,9 @@ export async function executeImmediateCommand(
 
     case 'usage': {
       const meta = getActiveTabState().sessionMeta;
-      const isOfficialProvider = useProviderStore.getState().activeProviderId === null;
+      // 远程会话用远端自己的账号或配置，与本机选的服务商无关
+      const isOfficialProvider = isRemotePath(useSettingsStore.getState().workingDirectory)
+        || useProviderStore.getState().activeProviderId === null;
 
       if (isOfficialProvider) {
         // Official Anthropic account: quota data is only available in the CLI REPL TUI.

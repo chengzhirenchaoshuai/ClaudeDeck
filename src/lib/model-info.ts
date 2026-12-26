@@ -73,9 +73,9 @@ export function modelInfo(id: string, t: (key: string) => string): ModelInfo | n
   };
 }
 
-/** 「CLI 默认」选项的说明：没指定模型，用 CLI 自己配置的那个 */
-export function cliDefaultTooltip(t: (key: string) => string): string {
-  const lastCliModel = useSettingsStore.getState().lastCliModel;
+/** 「CLI 默认」选项的说明：没指定模型，用 CLI 自己配置的那个。source 见 cli-source.ts */
+export function cliDefaultTooltip(t: (key: string) => string, source: string): string {
+  const lastCliModel = useSettingsStore.getState().lastCliModels[source];
   const lines = [t('model.tip.cliDefault')];
   if (lastCliModel) lines.push(t('model.tip.cliDefaultLast').replace('{model}', lastCliModel));
   return lines.join('\n');

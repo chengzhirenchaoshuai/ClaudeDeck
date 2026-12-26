@@ -11,6 +11,7 @@ import {
 import { useEffect, useState, type ReactNode } from 'react';
 import { useProviderStore } from '../../stores/providerStore';
 import { useT } from '../../lib/i18n';
+import { useCurrentSource } from '../../lib/current-source';
 import { displayProviderModelName } from '../../lib/deepseek-models';
 import { cliDefaultTooltip, formatTokens } from '../../lib/model-info';
 import { ModelInfoCard } from '../shared/ModelInfoCard';
@@ -125,7 +126,8 @@ export function GeneralTab() {
   const ctrlClickOpenExternally = useSettingsStore((s) => s.ctrlClickOpenExternally);
   const toggleCtrlClickOpenExternally = useSettingsStore((s) => s.toggleCtrlClickOpenExternally);
   const followCli = useSettingsStore((s) => s.followCli);
-  const lastCliModel = useSettingsStore((s) => s.lastCliModel);
+  const source = useCurrentSource();
+  const lastCliModel = useSettingsStore((s) => s.lastCliModels[source]);
   const toggleFollowCli = useSettingsStore((s) => s.toggleFollowCli);
   const defaultModel = useSettingsStore((s) => s.defaultModel);
   const setDefaultModel = useSettingsStore((s) => s.setDefaultModel);
@@ -185,7 +187,7 @@ export function GeneralTab() {
               <div className="mt-2 max-w-[300px]">
                 <ModelInfoCard
                   modelId={defaultModel}
-                  fallbackText={defaultModel === CLI_DEFAULT ? cliDefaultTooltip(t) : undefined}
+                  fallbackText={defaultModel === CLI_DEFAULT ? cliDefaultTooltip(t, source) : undefined}
                 />
               </div>
             )}

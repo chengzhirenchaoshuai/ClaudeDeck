@@ -5,11 +5,11 @@ import { resolveSessionContextWindow } from '../context-window';
 
 describe('resolveSessionContextWindow', () => {
   beforeEach(() => {
-    useSettingsStore.setState({ lastCliModel: '' });
+    useSettingsStore.setState({ lastCliModels: {} });
   });
 
   it('「CLI 默认」且 CLI 尚未上报：用上次上报的模型估算窗口', () => {
-    useSettingsStore.setState({ lastCliModel: 'claude-opus-5-5' });
+    useSettingsStore.setState({ lastCliModels: { local: 'claude-opus-5-5' } });
     const ctx = resolveSessionContextWindow({}, CLI_DEFAULT, 'default');
     expect(ctx.model).toBe('claude-opus-5-5');
     expect(ctx.window).toBe(1_000_000);
@@ -70,7 +70,7 @@ describe('resolveSessionContextWindow', () => {
   });
 
   it('会话已上报的模型优先于上次记录', () => {
-    useSettingsStore.setState({ lastCliModel: 'claude-opus-5-5' });
+    useSettingsStore.setState({ lastCliModels: { local: 'claude-opus-5-5' } });
     const ctx = resolveSessionContextWindow({ model: 'claude-sonnet-4-6' }, CLI_DEFAULT, 'default');
     expect(ctx.model).toBe('claude-sonnet-4-6');
     expect(ctx.window).toBe(200_000);

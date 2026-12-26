@@ -1,12 +1,13 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useProviderStore } from '../../stores/providerStore';
 import { useUsageStore } from '../../stores/usageStore';
 import { useT } from '../../lib/i18n';
 import { summarize, totalTokens, formatTokens } from '../../lib/usage';
 import { finishedSessionIds } from '../../lib/session-finish';
 
-/** 顶部栏的用量小条：今日 token，DeepSeek 供应商时附带账户余额；点击打开用量面板 */
+/** 顶部栏的用量小条：今日 token，本机使用 DeepSeek 供应商时附带账户余额（远程会话不用本机供应商，不显示）；点击打开用量面板 */
 export function UsageChip() {
   const t = useT();
   const toggleUsage = useSettingsStore((s) => s.toggleUsage);
@@ -14,6 +15,21 @@ export function UsageChip() {
   const stats = useUsageStore((s) => s.stats);
   const remote = useUsageStore((s) => s.remote);
   const balance = useUsageStore((s) => s.balance);
+  const isRemote = useSettingsStore((s) => s.activeEnv !== 'local');
+  // 换了供应商、或改了它的配置，余额就要重查
+  const providerKey = useProviderStore((s) => {
+    const p = s.providers.find((x) => x.id === s.activeProviderId);
+    return p ? `${p.id}:${p.updatedAt}` : '';
+  });
+  const shownKey = useRef(providerKey);
+  useEffect(() => {
+    if (shownKey.current === providerKey) return;
+    shownKey.current = providerKey;
+    useUsageStore.setState({ balance: null, balanceError: '' });
+    // 供应商配置延迟 500ms 写盘，后端按磁盘上的配置查余额，等写完再查
+    const timer = setTimeout(() => { void useUsageStore.getState().refreshBalance(); }, 1000);
+    return () => clearTimeout(timer);
+  }, [providerKey]);
 
   useEffect(() => {
     const { refresh, refreshBalance } = useUsageStore.getState();
@@ -37,7 +53,7 @@ export function UsageChip() {
     const rows = [...stats.rows, ...Object.values(remote).flatMap((r) => r.rows)];
     return totalTokens(summarize(rows, 'today', custom).totals);
   }, [stats, remote, custom]);
-  const firstBalance = balance?.balances[0];
+  const firstBalance = isRemote ? undefined : balance?.balances[0];
 
   return (
     <button

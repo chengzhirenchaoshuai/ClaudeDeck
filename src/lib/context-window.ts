@@ -4,6 +4,7 @@
 import { CLI_DEFAULT, getContextWindowForModel, useSettingsStore, type ContextWindowMode } from '../stores/settingsStore';
 import type { SessionMeta } from '../stores/chatStore';
 import { resolveModelForProvider } from './api-provider';
+import { currentSource } from './current-source';
 import { getContextUsedTokens } from './context-usage';
 
 export interface SessionContextWindow {
@@ -34,7 +35,7 @@ export function resolveSessionContextWindow(
     || real(meta.spawnedModel)
     || real(meta.snapshotModel)
     || real(resolveModelForProvider(selectedModel))
-    || (selectedModel === CLI_DEFAULT ? real(useSettingsStore.getState().lastCliModel) : undefined)
+    || (selectedModel === CLI_DEFAULT ? real(useSettingsStore.getState().lastCliModels[currentSource()]) : undefined)
     || '';
   const mode = meta.snapshotContextWindowMode ?? contextWindowMode;
   const window = getContextWindowForModel(model, mode);

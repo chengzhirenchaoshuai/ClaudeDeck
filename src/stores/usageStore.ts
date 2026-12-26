@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { bridge, type ProfileStats } from '../lib/tauri-bridge';
 import type { UsageRow, UsageStats } from '../lib/usage';
+import { isDeepSeekApi } from '../lib/deepseek-models';
 import { useProviderStore } from './providerStore';
 
 export interface ProviderBalance {
@@ -52,14 +53,11 @@ interface UsageState {
 /** 当前供应商是否支持余额查询（目前仅 DeepSeek 官方主机） */
 export function activeProviderSupportsBalance(): boolean {
   const provider = useProviderStore.getState().getActive();
-  if (!provider) return false;
-  try {
-    const host = new URL(provider.baseUrl).hostname;
-    return host === 'api.deepseek.com' || host.endsWith('.deepseek.com');
-  } catch {
-    return false;
-  }
+  return !!provider && isDeepSeekApi(provider.baseUrl);
 }
+
+/** 当前余额（或正在进行的查询）属于哪个服务商配置 */
+let balanceFor = '';
 
 export const useUsageStore = create<UsageState>()((set, get) => ({
   stats: null,
@@ -147,16 +145,26 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
   refreshBalance: async () => {
     const provider = useProviderStore.getState().getActive();
     if (!provider || !activeProviderSupportsBalance()) {
-      set({ balance: null, balanceError: '' });
+      balanceFor = '';
+      set({ balance: null, balanceError: '', balanceLoading: false });
       return;
     }
-    if (get().balanceLoading) return;
+    // 同一服务商的查询还没回来就不重复发；换了服务商则清掉旧余额重新查，旧查询的结果作废
+    const key = `${provider.id}:${provider.updatedAt}`;
+    if (get().balanceLoading && balanceFor === key) return;
+    if (balanceFor !== key) set({ balance: null });
+    balanceFor = key;
+    // 查询期间换了服务商：结果作废，由换服务商触发的下一次查询接手
+    const stale = () => {
+      const now = useProviderStore.getState().getActive();
+      return balanceFor !== key || !now || `${now.id}:${now.updatedAt}` !== key;
+    };
     set({ balanceLoading: true, balanceError: '' });
     try {
       const balance = await bridge.getProviderBalance(provider.id);
-      set({ balance, balanceLoading: false });
+      if (!stale()) set({ balance, balanceLoading: false });
     } catch (e) {
-      set({ balanceLoading: false, balanceError: String(e), balance: null });
+      if (!stale()) set({ balanceLoading: false, balanceError: String(e), balance: null });
     }
   },
 }));

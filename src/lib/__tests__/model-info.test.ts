@@ -5,7 +5,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 
 describe('模型说明卡片的数据', () => {
   beforeEach(() => {
-    useSettingsStore.setState({ locale: 'zh', customModelPrices: {}, lastCliModel: '' });
+    useSettingsStore.setState({ locale: 'zh', customModelPrices: {}, lastCliModels: {} });
   });
 
   it('token 数按 K / M 显示', () => {
@@ -55,8 +55,9 @@ describe('模型说明卡片的数据', () => {
   });
 
   it('「CLI 默认」说明在 CLI 上报过模型后带上它', () => {
-    expect(cliDefaultTooltip(t)).not.toContain('claude-opus-5-5');
-    useSettingsStore.setState({ lastCliModel: 'claude-opus-5-5' });
-    expect(cliDefaultTooltip(t)).toContain('claude-opus-5-5');
+    expect(cliDefaultTooltip(t, 'local')).not.toContain('claude-opus-5-5');
+    useSettingsStore.setState({ lastCliModels: { local: 'claude-opus-5-5' } });
+    expect(cliDefaultTooltip(t, 'local')).toContain('claude-opus-5-5');
+    expect(cliDefaultTooltip(t, 'host:gc')).not.toContain('claude-opus-5-5');
   });
 });

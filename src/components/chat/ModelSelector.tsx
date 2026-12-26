@@ -1,12 +1,15 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { CLI_DEFAULT, useSettingsStore, MODEL_OPTIONS } from '../../stores/settingsStore';
 import { useT } from '../../lib/i18n';
-import { useChatStore, generateMessageId } from '../../stores/chatStore';
+import { useActiveTab, useChatStore, generateMessageId } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useProviderStore, type ApiProvider } from '../../stores/providerStore';
 import { displayProviderModelName, normalizeProviderModelName } from '../../lib/deepseek-models';
 import { resolveModelWithProvider } from '../../lib/api-provider';
 import { isRemotePath } from '../../lib/tauri-bridge';
+import { providerSource, stdinSource } from '../../lib/cli-source';
+import { useCurrentSource } from '../../lib/current-source';
+import { getModelDisplayName } from './chatFormat';
 import { cliDefaultTooltip } from '../../lib/model-info';
 import { ModelInfoCard } from '../shared/ModelInfoCard';
 
@@ -32,10 +35,10 @@ interface OptionGroup {
 }
 
 /** 不经服务商映射的官方模型列表（「继承系统配置」分组，以及没配映射、原样转发模型名的服务商） */
-function officialOptions(providerId: string | null, t: (key: string) => string): DisplayOption[] {
+function officialOptions(providerId: string | null, source: string, t: (key: string) => string): DisplayOption[] {
   const cliDefault = t('model.cliDefault');
   return [
-    { key: `${providerId ?? ''}::${CLI_DEFAULT}`, providerId, id: CLI_DEFAULT, label: cliDefault, short: cliDefault, tip: cliDefaultTooltip(t) },
+    { key: `${providerId ?? ''}::${CLI_DEFAULT}`, providerId, id: CLI_DEFAULT, label: cliDefault, short: cliDefault, tip: cliDefaultTooltip(t, source) },
     ...MODEL_OPTIONS.map((m) => ({
       key: `${providerId ?? ''}::${m.id}`, providerId, id: m.id, label: m.label, short: m.short, tip: '',
     })),
@@ -48,7 +51,7 @@ function officialOptions(providerId: string | null, t: (key: string) => string):
  */
 function providerOptions(provider: ApiProvider, t: (key: string) => string): DisplayOption[] {
   const mappings = provider.modelMappings.filter((m) => m.tier && m.providerModel);
-  if (mappings.length === 0) return officialOptions(provider.id, t);
+  if (mappings.length === 0) return officialOptions(provider.id, providerSource(provider.id), t);
 
   const seen = new Set<string>();
   const options: DisplayOption[] = [];
@@ -89,7 +92,9 @@ export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
   const providersLoaded = useProviderStore((s) => s.loaded);
   // 说明文本里含价格与 CLI 上次上报的模型，这两项变了要重算
   const customModelPrices = useSettingsStore((s) => s.customModelPrices);
-  const lastCliModel = useSettingsStore((s) => s.lastCliModel);
+  const lastCliModels = useSettingsStore((s) => s.lastCliModels);
+  const source = useCurrentSource();
+  const sessionMeta = useActiveTab((tab) => tab.sessionMeta);
   const [open, setOpen] = useState(false);
   /** 说明卡片要展示的选项：展开时是鼠标悬停的那项，收起时是悬停按钮的当前模型 */
   const [hovered, setHovered] = useState<DisplayOption | null>(null);
@@ -112,13 +117,13 @@ export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
   // 远程项目用远端自己的账户或配置，本机服务商不生效，只列系统配置这一组。
   // 服务商分组通常只有一两项，放在前面；系统配置的官方模型列表很长，放最后，免得要滚动才看到服务商
   const groups = useMemo((): OptionGroup[] => {
-    const inherit: OptionGroup = { providerId: null, title: t('provider.inherit'), options: officialOptions(null, t) };
+    const inherit: OptionGroup = { providerId: null, title: t('provider.inherit'), options: officialOptions(null, isRemote ? source : providerSource(null), t) };
     if (isRemote) return [inherit];
     return [
       ...providers.map((p) => ({ providerId: p.id, title: p.name || p.id, options: providerOptions(p, t) })),
       inherit,
     ];
-  }, [providers, isRemote, t, customModelPrices, lastCliModel]);
+  }, [providers, isRemote, source, t, customModelPrices, lastCliModels]);
 
   // 当前生效的分组：远程项目固定为系统配置；启用的服务商已被删除时也退回系统配置
   const currentGroup = groups.find((g) => g.providerId === (isRemote ? null : activeProviderId))
@@ -134,6 +139,13 @@ export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
     return currentGroup.options.find((o) => o.id === selectedModel);
   }, [currentGroup, providers, selectedModel]);
   const current = matched ?? currentGroup.options[0];
+
+  // 选的是「CLI 默认」时，把实际用的模型一起显示出来：优先当前会话的 CLI 上报的，
+  // 其次是同一来源（本机 / 这台主机 / 这个服务商）上次上报的；都没有就只显示「CLI 默认」，不猜
+  const cliActual = current.id === CLI_DEFAULT && current.providerModel === undefined
+    ? (sessionMeta.spawnedModel === CLI_DEFAULT && stdinSource(sessionMeta.stdinId) === source ? sessionMeta.model : undefined)
+      ?? lastCliModels[source]
+    : undefined;
 
   // 选中的模型在当前分组里不存在（换了服务商、改了映射）：改成分组里的第一项。
   // 远程项目只是暂时不用本机服务商，不改动全局选择；服务商列表还没加载完时也不动，
@@ -188,7 +200,9 @@ export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
           <circle cx="8" cy="8" r="5.5" />
           <path d="M8 5v3l2 1.5" strokeLinecap="round" />
         </svg>
-        {current.short}
+        <span className="truncate max-w-[220px]">
+          {current.short}{cliActual ? ` · ${getModelDisplayName(cliActual)}` : ''}
+        </span>
         <svg width="10" height="10" viewBox="0 0 16 16" fill="none"
           stroke="currentColor" strokeWidth="2" strokeLinecap="round">
           <path d="M4 6l4 4 4-4" />

@@ -11,6 +11,8 @@ import { bridge } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
 import { displayProviderModelName } from '../../lib/deepseek-models';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
+import { isProviderSource } from '../../lib/cli-source';
+import { useCurrentSource } from '../../lib/current-source';
 import { formatTokens } from './chatFormat';
 import { resolveSessionContextWindow } from '../../lib/context-window';
 
@@ -200,13 +202,14 @@ function RateLimitWindowView({ label, entry, t }: {
   );
 }
 
-/** 5 小时 / 7 天用量状态条。数据来自全局缓存（useRateLimitsStore）：流里的
+/** 5 小时 / 7 天用量状态条。数据来自 useRateLimitsStore：流里的
  *  rate_limit_event 到达时更新，落一份到 localStorage，不挂在某个会话 tab 下。
+ *  本机和各远程主机分开记，只显示当前环境的；用第三方服务商时没有 Claude 账号的限额，不显示。
  *  已过重置时间的窗口说明数据作废，不显示（不能拿旧数字当现在的用量）。 */
 export function UsageStatusBar() {
   const t = useT();
-  const fiveHour = useRateLimitsStore((s) => s.fiveHour);
-  const sevenDay = useRateLimitsStore((s) => s.sevenDay);
+  const source = useCurrentSource();
+  const limits = useRateLimitsStore((s) => s.bySource[source]);
   // 每 30 秒重渲染一次：倒计时要走动，过了重置时间的窗口也要及时隐藏，
   // 不能只等下一条 rate_limit_event 到达才更新
   const [, setTick] = useState(0);
@@ -215,10 +218,10 @@ export function UsageStatusBar() {
     return () => window.clearInterval(id);
   }, []);
   const live = (w?: RateLimitWindow) => (w && (!w.resetsAt || w.resetsAt * 1000 > Date.now()) ? w : undefined);
-  const five = live(fiveHour);
-  const seven = live(sevenDay);
+  const five = live(limits?.fiveHour);
+  const seven = live(limits?.sevenDay);
 
-  if (!five && !seven) return null;
+  if (isProviderSource(source) || (!five && !seven)) return null;
 
   return (
     <div className="hidden md:flex items-center gap-2.5 h-6 px-2 rounded-lg whitespace-nowrap

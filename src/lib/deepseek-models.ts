@@ -1,7 +1,17 @@
 export const DEEPSEEK_V4_PRO = 'deepseek-v4-pro';
 export const DEEPSEEK_V4_FLASH = 'deepseek-v4-flash';
-export const DEEPSEEK_V4_PRO_LABEL = 'DeepseekV4Pro';
-export const DEEPSEEK_V4_FLASH_LABEL = 'DeepseekV4Flash';
+export const DEEPSEEK_V4_PRO_LABEL = 'DeepSeek V4 Pro';
+export const DEEPSEEK_V4_FLASH_LABEL = 'DeepSeek V4 Flash';
+
+/** 是不是 DeepSeek 官方接口（按地址判断，自定义服务商填了官方地址也算） */
+export function isDeepSeekApi(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname;
+    return host === 'api.deepseek.com' || host.endsWith('.deepseek.com');
+  } catch {
+    return false;
+  }
+}
 
 export function normalizeDeepSeekModelName(model: string | undefined | null): string {
   if (!model) return '';

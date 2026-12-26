@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke, Channel, type InvokeArgs } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import type { GitInfo } from './git-info';
+import { markStdinSource } from './cli-source';
 import { markRemoteStdin } from './remote-stdin';
 
 // --- 后端错误码翻译 ---
@@ -508,6 +509,8 @@ export const bridge = {
   startSession: (params: StartSessionParams) => {
     // 记下远程进程，stderr 和退出时按远端原因给提示（见 remote-stdin.ts）
     markRemoteStdin(params.session_id, params.cwd);
+    // 限额等数据按会话启动时的账号 / 服务商归类（见 cli-source.ts）
+    markStdinSource(params.session_id, params.cwd, params.provider_id);
     return invoke<SessionInfo>('start_claude_session', { params });
   },
 

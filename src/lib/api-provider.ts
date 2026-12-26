@@ -1,10 +1,11 @@
 import { useProviderStore, type ApiProvider } from '../stores/providerStore';
 import { PROVIDER_PRESETS } from './provider-presets';
 import { isRemotePath } from './tauri-bridge';
-import { CLI_DEFAULT, MODEL_TIER_MAP as TIER_MAP, useSettingsStore, type ModelId } from '../stores/settingsStore';
+import { CLI_DEFAULT, MODEL_TIER_MAP as TIER_MAP, THINKING_LEVELS, useSettingsStore, type ModelId, type ThinkingLevel } from '../stores/settingsStore';
 import {
   DEEPSEEK_V4_FLASH,
   DEEPSEEK_V4_PRO,
+  isDeepSeekApi,
   normalizeProviderModelName,
 } from './deepseek-models';
 
@@ -98,15 +99,42 @@ export function supportsDeepSeekThinking(model: string): boolean {
   return normalized === DEEPSEEK_V4_PRO || normalized === DEEPSEEK_V4_FLASH;
 }
 
+export interface ThinkingOptions {
+  /** 实际有区别、可以选的档位 */
+  levels: ThinkingLevel[];
+  /** 菜单底部的说明：服务商忽略思考设置 / 未确认支持；null 表示不需要说明 */
+  note: 'ignored' | 'unknown' | null;
+  /** 经本机服务商：不指定档位时由服务商决定，界面写「默认」而不是「CLI 默认」 */
+  viaProvider: boolean;
+}
+
+/** DeepSeek 官方接口只有 low / high / max 三档，medium、xhigh 都按 high 执行（官方文档 thinking_mode） */
+const DEEPSEEK_LEVELS: ThinkingLevel[] = [CLI_DEFAULT, 'off', 'low', 'high', 'max'];
+
+/** 当前会话能选哪些思考档位：按服务商和模型去掉不支持的。远程项目按官方模型处理 */
+export function thinkingOptions(selectedModel: string): ThinkingOptions {
+  const provider = activeLocalProvider();
+  const support = provider
+    ? PROVIDER_PRESETS.find((preset) => preset.id === provider.preset)?.thinkingSupport ?? 'unknown'
+    : 'full';
+  if (support === 'ignored') return { levels: ['off'], note: 'ignored', viaProvider: true };
+  if (provider && isDeepSeekApi(provider.baseUrl)) return { levels: DEEPSEEK_LEVELS, note: null, viaProvider: true };
+  // xhigh 仅 Opus 4.7 及之后、Sonnet 5.x、Fable 5.x、Haiku 5.5 支持（CLI 2.1.319 模型目录里的
+  // xhigh_effort 能力）；Opus 4.6、Sonnet 4.6、Haiku 4.5 不支持
+  const noXhigh = /opus-4-6|sonnet-4-6|haiku-4-5/.test(selectedModel);
+  return {
+    levels: THINKING_LEVELS.map((l) => l.id).filter((id) => !(noXhigh && id === 'xhigh')),
+    note: support === 'unknown' ? 'unknown' : null,
+    viaProvider: !!provider,
+  };
+}
+
+/** 选中的档位实际按哪一档执行：不支持的中间档按 high，整个不支持思考设置时为 off。界面显示与启动参数共用 */
 export function resolveThinkingLevelForProvider(selectedModel: string, requestedLevel: string): string {
   if (requestedLevel === 'off') return 'off';
-  // xhigh 仅 Opus 4.7 及之后、Sonnet 5.x、Fable 5.x、Haiku 5.5 支持（CLI 2.1.319 模型目录里的
-  // xhigh_effort 能力）；Opus 4.6、Sonnet 4.6、Haiku 4.5 不支持，降为 high
-  if (requestedLevel === 'xhigh' && /opus-4-6|sonnet-4-6|haiku-4-5/.test(selectedModel)) return 'high';
-  const provider = activeLocalProvider();
-  if (!provider) return requestedLevel;
-  const support = PROVIDER_PRESETS.find((preset) => preset.id === provider.preset)?.thinkingSupport;
-  return support === 'ignored' ? 'off' : requestedLevel;
+  const { levels, note } = thinkingOptions(selectedModel);
+  if (note === 'ignored') return 'off';
+  return levels.some((id) => id === requestedLevel) ? requestedLevel : 'high';
 }
 
 /**

@@ -222,8 +222,9 @@ interface SettingsState {
   defaultModel: string;
   /** 新会话的默认思考档位（默认 CLI_DEFAULT），生效条件同 defaultModel */
   defaultThinkingLevel: ThinkingLevel;
-  /** 「CLI 默认」模式下 CLI 最近一次上报的实际模型；新会话在 CLI 上报前用它估算上下文窗口 */
-  lastCliModel: string;
+  /** 「CLI 默认」模式下 CLI 最近一次上报的实际模型，按来源（见 lib/cli-source.ts）分开记；
+   *  模型选择器用它显示「CLI 默认」实际是哪个，新会话在 CLI 上报前用它估算上下文窗口 */
+  lastCliModels: Record<string, string>;
   /** Whether Ctrl+Click on a file opens it with the system default app */
   ctrlClickOpenExternally: boolean;
   /** Whether to show image thumbnail previews in chat for images < 50MB */
@@ -295,7 +296,7 @@ interface SettingsState {
   setDefaultModel: (model: string) => void;
   /** 设置新会话的默认思考档位；当前选择还停在原默认值时一并切过去 */
   setDefaultThinkingLevel: (level: ThinkingLevel) => void;
-  setLastCliModel: (model: string) => void;
+  setLastCliModel: (source: string, model: string) => void;
   /** 打开/关闭用量面板；传入 tab 时同时切到该 Tab（仅在从关闭状态打开时生效） */
   toggleUsage: (tab?: 'usage' | 'activity') => void;
   /** 面板打开时手动切换 Tab */
@@ -391,7 +392,7 @@ export const useSettingsStore = create<SettingsState>()(
       recentRemotePaths: {},
       defaultModel: CLI_DEFAULT,
       defaultThinkingLevel: CLI_DEFAULT as ThinkingLevel,
-      lastCliModel: '',
+      lastCliModels: {},
       ctrlClickOpenExternally: false,
       showImageThumbnails: false,
       skillDirectories: [],
@@ -518,7 +519,8 @@ export const useSettingsStore = create<SettingsState>()(
       togglePromptSuggestions: () =>
         set((state) => ({ promptSuggestions: !state.promptSuggestions })),
 
-      setLastCliModel: (model) => set(() => ({ lastCliModel: model })),
+      setLastCliModel: (source, model) =>
+        set((state) => ({ lastCliModels: { ...state.lastCliModels, [source]: model } })),
       toggleFollowCli: () =>
         set((state) => ({ followCli: !state.followCli })),
       setProxyUrl: (url) => set(() => ({ proxyUrl: url.trim() })),
@@ -588,7 +590,7 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'tokenicode-settings',
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 30,
+      version: 31,
       migrate: (persistedState: unknown, version: number) => {
         const persisted = persistedState as Record<string, unknown>;
         if (version === 0) {
@@ -736,6 +738,11 @@ export const useSettingsStore = create<SettingsState>()(
           // 新增：远程主机最近用过的目录
           persisted.recentRemotePaths = {};
         }
+        if (version < 31) {
+          // 「CLI 默认」实际用的模型改为按来源分开记；旧值分不清来自本机还是远程，丢弃，等下次上报
+          delete persisted.lastCliModel;
+          persisted.lastCliModels = {};
+        }
         return persisted;
       },
       partialize: (state) => ({
@@ -772,7 +779,7 @@ export const useSettingsStore = create<SettingsState>()(
         recentRemotePaths: state.recentRemotePaths,
         defaultModel: state.defaultModel,
         defaultThinkingLevel: state.defaultThinkingLevel,
-        lastCliModel: state.lastCliModel,
+        lastCliModels: state.lastCliModels,
         customModelPrices: state.customModelPrices,
         ctrlClickOpenExternally: state.ctrlClickOpenExternally,
         showImageThumbnails: state.showImageThumbnails,
