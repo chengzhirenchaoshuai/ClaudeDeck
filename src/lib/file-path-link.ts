@@ -2,7 +2,7 @@
  * 会话消息里的文件路径：识别哪些行内代码是文件路径（渲染成可点击的文件链接），
  * 以及点击后实际要读取的路径。助手消息（MarkdownRenderer）和用户消息（UserMessage）共用。
  */
-import { isLinuxHost, remoteHostOf, toSessionFilePath } from './remote';
+import { isLinuxHost, mapDrivePath, remoteHostOf, toSessionFilePath } from './remote';
 
 /** 已知的代码 / 配置 / 文档类扩展名：相对路径和裸文件名只在扩展名属于这些时才算文件 */
 export const KNOWN_FILE_EXTENSIONS = new Set([
@@ -128,10 +128,11 @@ export function isBareFileName(path: string): boolean {
 
 /**
  * Linux 远端会话里出现的 Windows 盘符路径（F:\x\a.md）：说的是别的机器上的文件，
- * 去远端查必然不存在，不能当成会话文件。linuxRemote 为当前会话是否在 Linux 远端。
+ * 去远端查必然不存在，不能当成会话文件。落在主机目录映射里的除外（能换算成远端路径）。
  */
-export function isForeignDrivePath(path: string, linuxRemote: boolean): boolean {
-  return linuxRemote && /^[a-zA-Z]:[\\/]/.test(path);
+export function isForeignDrivePath(path: string, base: string): boolean {
+  const host = remoteHostOf(base);
+  return isLinuxHost(host) && /^[a-zA-Z]:[\\/]/.test(path) && !mapDrivePath(path, host);
 }
 
 /**

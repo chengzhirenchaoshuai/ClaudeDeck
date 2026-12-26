@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { findPathsBySuffix, isBareFileName, isForeignDrivePath, isRelativePath, parseInlineDirPath, parseInlineFilePath, parseInlineRelativeDirPath, parsePathListBlock, resolveSessionPath, wrapBareFilePaths } from '../file-path-link';
 
@@ -235,11 +236,36 @@ describe('不当成链接的路径', () => {
     }
   });
 
-  it('isForeignDrivePath 只在 Linux 远端会话里认盘符路径', () => {
-    expect(isForeignDrivePath('F:\\AI\\CLAUDE.md', true)).toBe(true);
-    expect(isForeignDrivePath('F:/AI/CLAUDE.md', true)).toBe(true);
-    expect(isForeignDrivePath('F:\\AI\\CLAUDE.md', false)).toBe(false);
-    expect(isForeignDrivePath('/config/.claude/CLAUDE.md', true)).toBe(false);
-    expect(isForeignDrivePath('CLAUDE.md', true)).toBe(false);
+  describe('Linux 远端会话里的 Windows 盘符路径', () => {
+    const base = 'ssh://gc/workspace/code/P';
+    const mount = { local: 'F:/AI/mywork', remote: '/workspace/code' };
+    const setHost = (platform: 'linux' | 'windows', mounts = [mount]) => {
+      useSettingsStore.setState({ workingDirectory: base });
+      useSessionStore.setState({ remoteHosts: [{ id: 'gc', destination: 'gc', platform, mounts }] });
+    };
+    afterEach(() => useSessionStore.setState({ remoteHosts: [] }));
+
+    it('落在目录映射里：换算成远端路径，仍是链接；linkOnly 的映射也一样', () => {
+      for (const linkOnly of [false, true]) {
+        setHost('linux', [{ ...mount, linkOnly } as typeof mount]);
+        const p = 'F:\\AI\\mywork\\P\\release\\a.zip';
+        expect(isForeignDrivePath(p, base)).toBe(false);
+        expect(resolveSessionPath(p, base)).toBe('ssh://gc/workspace/code/P/release/a.zip');
+      }
+    });
+
+    it('不在映射里：不当成会话文件', () => {
+      setHost('linux');
+      expect(isForeignDrivePath('F:\\other\\a.md', base)).toBe(true);
+      expect(isForeignDrivePath('/config/.claude/CLAUDE.md', base)).toBe(false);
+      expect(isForeignDrivePath('CLAUDE.md', base)).toBe(false);
+    });
+
+    it('Windows 远端和本机会话的盘符路径照旧，不换算', () => {
+      setHost('windows');
+      expect(isForeignDrivePath('F:\\AI\\mywork\\a.md', base)).toBe(false);
+      expect(resolveSessionPath('F:\\AI\\mywork\\a.md', base)).toBe('ssh://gc/F:/AI/mywork/a.md');
+      expect(isForeignDrivePath('F:\\AI\\mywork\\a.md', 'F:/AI/mywork')).toBe(false);
+    });
   });
 });

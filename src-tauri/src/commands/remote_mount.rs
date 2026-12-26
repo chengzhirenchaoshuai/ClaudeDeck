@@ -3,6 +3,8 @@
 //!
 //! 映射只是 ClaudeDeck 这边的登记，实际挂载要在远端（容器）配置好；登记了但本机目录不存在时，
 //! 各处退回经 ssh 读取。
+//!
+//! 标了 `link_only` 的映射，本机目录在别的电脑上：只供前端换算会话里的路径，这里一律不映射到本机。
 
 use super::remote::{native_path, parse_remote_uri, PathMount, RemoteHost, REMOTE_SCHEME};
 
@@ -46,8 +48,8 @@ fn strip_dir_prefix<'a>(path: &'a str, prefix: &str, ignore_case: bool) -> Optio
     }
 }
 
-/// 远端原生路径 → (所用的映射, 本机路径)。多条映射都匹配时取最长的那条；剩余部分含 `..` 时不映射。
-/// Linux 远端路径区分大小写，Windows 远端不区分。
+/// 远端原生路径 → (所用的映射, 本机路径)。多条映射都匹配时取最长的那条；剩余部分含 `..`、
+/// 或最长的那条是 `link_only` 时不映射。Linux 远端路径区分大小写，Windows 远端不区分。
 fn match_local<'m>(mounts: &'m [PathMount], remote_native: &str, linux: bool) -> Option<(&'m PathMount, std::path::PathBuf)> {
     let path = remote_native.replace('\\', "/");
     let path = path.trim_end_matches('/');
@@ -55,7 +57,7 @@ fn match_local<'m>(mounts: &'m [PathMount], remote_native: &str, linux: bool) ->
         .iter()
         .filter_map(|m| strip_dir_prefix(path, &m.remote, !linux).map(|rest| (m, rest)))
         .max_by_key(|(m, _)| m.remote.len())?;
-    if rest.split('/').any(|seg| seg == "..") {
+    if mount.link_only || rest.split('/').any(|seg| seg == "..") {
         return None;
     }
     let local = if rest.is_empty() { mount.local.clone() } else { format!("{}/{}", mount.local, rest) };
@@ -74,6 +76,7 @@ pub(crate) fn map_to_remote(mounts: &[PathMount], local: &str) -> Option<String>
     let path = path.trim_end_matches('/');
     let (mount, rest) = mounts
         .iter()
+        .filter(|m| !m.link_only)
         .filter_map(|m| strip_dir_prefix(path, &m.local, true).map(|rest| (m, rest)))
         .max_by_key(|(m, _)| m.local.len())?;
     Some(if rest.is_empty() { mount.remote.clone() } else { format!("{}/{}", mount.remote, rest) })
@@ -116,7 +119,18 @@ mod tests {
     use super::*;
 
     fn m(local: &str, remote: &str) -> PathMount {
-        PathMount { local: local.into(), remote: remote.into() }
+        PathMount { local: local.into(), remote: remote.into(), link_only: false }
+    }
+
+    #[test]
+    fn link_only_never_maps_to_local() {
+        let link = PathMount { link_only: true, ..m("F:/AI/mywork", "/workspace/code") };
+        assert_eq!(map_to_local(std::slice::from_ref(&link), "/workspace/code/a", true), None);
+        assert_eq!(map_to_remote(std::slice::from_ref(&link), r"F:\AI\mywork\a"), None);
+        // 套在普通映射里面的 link_only 目录也不读本机
+        let mounts = [m("E:/ws", "/workspace"), link];
+        assert_eq!(map_to_local(&mounts, "/workspace/code/a", true), None);
+        assert_eq!(map_to_local(&mounts, "/workspace/b", true), Some(std::path::PathBuf::from(r"E:\ws\b")));
     }
 
     #[test]

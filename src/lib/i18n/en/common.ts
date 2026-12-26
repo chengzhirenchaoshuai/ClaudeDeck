@@ -88,7 +88,7 @@ export default {
   'backendErr.ssh_config_failed': 'Failed to read the ssh configuration',
   'backendErr.identity_not_found': 'The private key file does not exist',
   'backendErr.mount_local_invalid': 'The local folder of a folder mapping must be an absolute path starting with a drive letter (e.g. F:\\AI\\mywork)',
-  'backendErr.mount_local_missing': 'The local folder of a folder mapping does not exist',
+  'backendErr.mount_local_missing': 'The local folder of a folder mapping does not exist. If it is on another computer, check “This folder is not on this computer; only use it to resolve links”',
   'backendErr.mount_remote_invalid': 'Invalid remote folder in a folder mapping: on Linux it must start with / (and not be the root), on Windows with a drive letter',
   'backendErr.ssh_wait': 'Failed while waiting for ssh to finish',
   'backendErr.scp_spawn': 'Could not start scp (make sure the OpenSSH client is installed)',

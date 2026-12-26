@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { LOCAL_ENV, remoteUri, switchEnv } from '../../lib/remote';
-import { localToRemote } from '../../lib/remote-mount';
+import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 
@@ -92,7 +92,7 @@ export function RemotePathInput({ hostId, onOpen }: { hostId: string; onOpen: (u
   const [error, setError] = useState('');
   const host = useSessionStore((s) => s.remoteHosts.find((h) => h.id === hostId));
   const linux = host?.platform === 'linux';
-  const mounts = (host?.mounts ?? []).filter((m) => m.local && m.remote);
+  const mounts = localMounts(host?.mounts);
   const submit = () => {
     const uri = remoteUri(hostId, value);
     if (!uri) return;

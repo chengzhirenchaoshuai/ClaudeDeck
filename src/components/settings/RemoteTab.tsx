@@ -9,7 +9,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore } from '../../stores/usageStore';
 import { startRemoteProject } from '../../lib/remote';
-import { localToRemote } from '../../lib/remote-mount';
+import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
 import { RemoteErrorText } from './RemoteErrorText';
 import { buildTestSteps } from './remote-test-steps';
@@ -260,7 +260,7 @@ export function RemoteTab() {
 
   /** 主机配了目录映射时选本机文件夹，换算成远端路径填进路径框 */
   const pickMountedFolder = async (host: RemoteHost) => {
-    const mounts = (host.mounts ?? []).filter((m) => m.local && m.remote);
+    const mounts = localMounts(host.mounts);
     const selected = await openDialog({
       directory: true,
       multiple: false,
@@ -478,7 +478,7 @@ export function RemoteTab() {
                 value={paths[host.id] || ''}
                 onChange={(e) => setPaths({ ...paths, [host.id]: e.target.value })}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleNewChat(host.id); }} />
-              {(host.mounts?.length ?? 0) > 0 && (
+              {localMounts(host.mounts).length > 0 && (
                 <button className={`${BTN_CLS} whitespace-nowrap`} onClick={() => pickMountedFolder(host)}>
                   {t('remote.mounts.pickFolder')}
                 </button>

@@ -63,6 +63,10 @@ pub struct PathMount {
     pub local: String,
     /// 远端看到的目录，如 `/workspace/code`
     pub remote: String,
+    /// `local` 不在这台电脑上（如从另一台电脑连进宿主机的容器）：只用于把会话里的路径换算成
+    /// 远端路径，绝不读写本机同名目录
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_only: bool,
 }
 
 /// 远端怎么上网，决定启动会话时怎样处理代理变量
@@ -2156,7 +2160,7 @@ fn identity_to_check<'a>(saved: &[RemoteHost], host: &'a RemoteHost) -> Option<&
     (!unchanged).then_some(f)
 }
 
-/// 规范化目录映射：两边都空的行丢掉；本机目录必须存在；远端目录按平台校验
+/// 规范化目录映射：两边都空的行丢掉；本机目录必须存在（仅换算链接的除外）；远端目录按平台校验
 fn normalize_mounts(mounts: Vec<PathMount>, linux: bool) -> Result<Vec<PathMount>, String> {
     let mut out = Vec::new();
     for m in mounts {
@@ -2165,12 +2169,12 @@ fn normalize_mounts(mounts: Vec<PathMount>, linux: bool) -> Result<Vec<PathMount
         }
         let local = super::remote_mount::normalize_local(&m.local)
             .ok_or_else(|| err_detail(err_code!("mount_local_invalid"), m.local.trim()))?;
-        if !std::path::Path::new(&local).is_dir() {
+        if !m.link_only && !std::path::Path::new(&local).is_dir() {
             return Err(err_detail(err_code!("mount_local_missing"), &local));
         }
         let remote = super::remote_mount::normalize_remote(&m.remote, linux)
             .ok_or_else(|| err_detail(err_code!("mount_remote_invalid"), m.remote.trim()))?;
-        out.push(PathMount { local, remote });
+        out.push(PathMount { local, remote, link_only: m.link_only });
     }
     Ok(out)
 }
@@ -2584,6 +2588,19 @@ pub async fn open_remote_terminal(uri: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_only_mount_skips_local_check() {
+        let m = |link_only| PathMount { local: r"Q:\no-such-dir-claudedeck\x\".into(), remote: "/workspace/code/".into(), link_only };
+        assert!(normalize_mounts(vec![m(false)], true).unwrap_err().contains("mount_local_missing"));
+        let saved = normalize_mounts(vec![m(true)], true).unwrap();
+        assert_eq!(saved, [PathMount { local: "Q:/no-such-dir-claudedeck/x".into(), remote: "/workspace/code".into(), link_only: true }]);
+        // 旧配置没有 linkOnly 字段，按普通映射处理
+        let old: PathMount = serde_json::from_str(r#"{"local":"F:/a","remote":"/a"}"#).unwrap();
+        assert!(!old.link_only);
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"local":"F:/a","remote":"/a"}"#);
+        assert!(serde_json::to_string(&saved[0]).unwrap().contains(r#""linkOnly":true"#));
+    }
 
     #[test]
     fn vscode_uri_for_windows_path() {

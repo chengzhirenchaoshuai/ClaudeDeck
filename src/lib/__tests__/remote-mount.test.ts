@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localToRemote, remoteToLocal } from '../remote-mount';
+import { localMounts, localToRemote, remoteToLocal } from '../remote-mount';
 
 const mounts = [
   { local: 'F:/AI/mywork', remote: '/workspace/code' },
@@ -39,5 +39,21 @@ describe('remoteToLocal', () => {
     const m = [{ local: 'D:/share', remote: 'C:/Data' }];
     expect(remoteToLocal(m, 'c:/data/x', false)).toBe('D:\\share\\x');
     expect(remoteToLocal(m, 'C:\\Data', false)).toBe('D:\\share');
+  });
+});
+
+describe('linkOnly：目录在别的电脑上', () => {
+  const link = { local: 'F:/AI/mywork', remote: '/workspace/code', linkOnly: true };
+
+  it('能换算成远端路径，但不换算回本机，也不能用来选本机文件夹', () => {
+    expect(localToRemote([link], 'F:\\AI\\mywork\\a')).toBe('/workspace/code/a');
+    expect(remoteToLocal([link], '/workspace/code/a', true)).toBeNull();
+    expect(localMounts([link, mounts[1]])).toEqual([mounts[1]]);
+  });
+
+  it('套在普通映射里面时也不读本机', () => {
+    const outer = { local: 'E:/ws', remote: '/workspace' };
+    expect(remoteToLocal([outer, link], '/workspace/code/a', true)).toBeNull();
+    expect(remoteToLocal([outer, link], '/workspace/b', true)).toBe('E:\\ws\\b');
   });
 });

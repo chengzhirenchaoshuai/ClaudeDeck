@@ -129,6 +129,8 @@ export interface RemoteHost {
 export interface PathMount {
   local: string;
   remote: string;
+  /** local 不在这台电脑上：只用于换算会话里的路径，不读写本机 */
+  linkOnly?: boolean;
 }
 
 /** ssh -G 解析出的实际连接参数 */

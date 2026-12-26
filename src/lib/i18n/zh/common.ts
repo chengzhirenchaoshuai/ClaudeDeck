@@ -87,7 +87,7 @@ export default {
   'backendErr.ssh_config_failed': '读取 ssh 配置失败',
   'backendErr.identity_not_found': '私钥文件不存在',
   'backendErr.mount_local_invalid': '目录映射的本机目录要写成盘符开头的绝对路径（如 F:\\AI\\mywork）',
-  'backendErr.mount_local_missing': '目录映射的本机目录不存在',
+  'backendErr.mount_local_missing': '目录映射的本机目录不存在。如果它在另一台电脑上，请勾选「目录不在这台电脑上，只用于换算链接」',
   'backendErr.mount_remote_invalid': '目录映射的远端目录不对：Linux 要以 / 开头（不能是根目录），Windows 要以盘符开头',
   'backendErr.ssh_wait': '等待 ssh 结束失败',
   'backendErr.scp_spawn': '无法启动 scp（请确认系统已安装 OpenSSH 客户端）',

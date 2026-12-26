@@ -2,7 +2,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useChatStore } from '../stores/chatStore';
 import { useAgentStore } from '../stores/agentStore';
-import { remoteToLocal } from './remote-mount';
+import { localToRemote, remoteToLocal } from './remote-mount';
 
 export const LOCAL_ENV = 'local';
 
@@ -56,15 +56,29 @@ export function isMountedRemotePath(uri: string | null | undefined): boolean {
 }
 
 /**
+ * Linux 主机的会话里出现的 Windows 盘符路径，按目录映射换算成 ssh:// 路径；不在映射里返回 null。
+ * Windows 主机不换算：盘符路径就是远端自己的路径。
+ */
+export function mapDrivePath(path: string, hostId: string | undefined): string | null {
+  if (!hostId || !isDrivePath(path) || !isLinuxHost(hostId)) return null;
+  const mounts = useSessionStore.getState().remoteHosts.find((h) => h.id === hostId)?.mounts;
+  const remote = localToRemote(mounts, path);
+  return remote ? remoteUri(hostId, remote) : null;
+}
+
+/**
  * 会话里点到的文件路径。当前处于远程项目（工作目录为 ssh://<主机>/...）时，
  * 远端 claude 给出的绝对路径（如 C:\x\y.ts、Linux 上的 /workspace/y.ts）要转成 ssh:// 走远程读取，
  * 否则会被当成本机路径——读不到，或者读到本机上恰好同名的另一个文件。
+ * Linux 主机上出现的 Windows 盘符路径（F:\x）说的是宿主机上的文件：落在目录映射里时换算成远端路径。
  * 以 / 开头的路径只在 Linux 主机上这样转：Windows 远端不会给出这种路径。
  */
 export function toSessionFilePath(path: string): string {
   if (path.startsWith('ssh://')) return path;
   const host = remoteHostOf(useSettingsStore.getState().workingDirectory || '');
   if (!host) return path;
+  const mapped = mapDrivePath(path, host);
+  if (mapped) return mapped;
   if (/^[a-zA-Z]:[/\\]/.test(path)) return `ssh://${host}/${path.replace(/\\/g, '/')}`;
   if (path.startsWith('/') && !path.startsWith('//') && isLinuxHost(host)) {
     return `ssh://${host}/${path.replace(/^\/+/, '')}`;

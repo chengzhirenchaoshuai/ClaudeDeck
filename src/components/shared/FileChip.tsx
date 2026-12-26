@@ -4,7 +4,8 @@
  * - 不存在（比如“计划会写到 xxx”）时弱化显示，点击先重新确认
  * - 目录树里匹配到多个时，点击弹出候选列表
  * - 不该当成链接的显示成普通代码（plain）：只有文件名又找不到的（所在目录只是猜的，
- *   文件出现后自动变回链接）、Linux 远端会话里的 Windows 盘符路径（不在远端，不去查）
+ *   文件出现后自动变回链接）、Linux 远端会话里的 Windows 盘符路径（不在远端，不去查；
+ *   落在主机目录映射里的能换算成远端路径，仍是链接）
  * 单独做成组件、自己订阅目录树：目录树刷新时只重绘链接本身，不重建整条消息的 Markdown。
  */
 import type { ReactNode } from 'react';
@@ -39,10 +40,10 @@ interface Props {
 }
 
 export function FileChip(props: Props) {
-  // 订阅主机列表：平台信息加载或识别出来后重新判断
+  // 订阅当前主机的配置：平台识别出来、目录映射改动后重新判断
   const host = remoteHostOf(props.base);
-  const linuxRemote = useSessionStore((s) => !!host && s.remoteHosts.find((h) => h.id === host)?.platform === 'linux');
-  if (isForeignDrivePath(props.path, linuxRemote)) return <>{props.plain}</>;
+  useSessionStore((s) => (host ? s.remoteHosts.find((h) => h.id === host) : undefined));
+  if (isForeignDrivePath(props.path, props.base)) return <>{props.plain}</>;
   return <FileLink {...props} />;
 }
 
