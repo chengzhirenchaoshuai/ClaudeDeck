@@ -18,6 +18,55 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.1',
+    date: '2026-12-26',
+    highlights: {
+      zh: ['远程主机支持目录映射，挂进远端的本机目录直接读写；限额、模型和思考档位按厂商与远程主机分开显示'],
+      en: ['Remote hosts support folder mappings, so local folders mounted on the remote are read and written directly; limits, models and thinking levels are shown per provider and remote host'],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: [
+            '远程主机可登记目录映射：映射目录里的文件直接读写本机，文件面板可新建、重命名、删除',
+            '映射可设为「只用于换算链接」，从另一台电脑连接时把宿主机路径换算成远端路径',
+            'Linux 远程会话里映射内的 Windows 盘符路径可点开',
+            '选「CLI 默认」时显示实际使用的模型，按本机、远程主机、厂商分开记录',
+          ],
+          en: [
+            'Register folder mappings for a remote host: files in mapped folders are read and written locally, and the file panel can create, rename and delete',
+            'A mapping can be marked "only for converting links" to translate host paths when connecting from another computer',
+            'Windows drive paths inside a mapping open as links in Linux remote sessions',
+            '"CLI default" now shows the model actually in use, tracked separately for this machine, each remote host and each provider',
+          ],
+        },
+      },
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: [
+            '猜错的文件链接改为普通文字，文件出现后自动变回链接',
+            '文件树条目达到上限后，顶两层的目录仍然列出',
+            '限额按本机和各远程主机分开记录，第三方厂商时隐藏；思考菜单只列有区别的档位',
+          ],
+          en: [
+            'Wrongly guessed file links show as plain text and become links once the file appears',
+            'Top-level folders still show after the file tree hits its entry limit',
+            'Usage limits are tracked per machine and remote host and hidden for third-party providers; the thinking menu lists only levels that differ',
+          ],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: ['「网络与安全」页有时不显示远程主机', '远程会话的 /usage 和切换厂商后的余额显示不对'],
+          en: ['The Network & Security page sometimes showed no remote hosts', '/usage in remote sessions and the balance after switching providers were wrong'],
+        },
+      },
+    ],
+  },
+  {
     version: '1.9.0',
     date: '2026-12-25',
     highlights: {
