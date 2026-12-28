@@ -1,3 +1,4 @@
+import type { HostKind } from './run-env';
 import { invoke as tauriInvoke, Channel, type InvokeArgs } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import type { GitInfo } from './git-info';
@@ -33,6 +34,8 @@ function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
 export interface StartSessionParams {
   prompt: string;
   cwd: string;
+  /** 发送时所处的环境（local 或主机 id）。后端与 cwd 核对，不一致就拒绝启动，免得在错误的机器上运行 */
+  run_env: string;
   model?: string;
   /** Desk-generated process key (stdinId) — used as key in Rust StdinManager/ProcessManager.
    *  NOT the Claude CLI session UUID (that comes back as SessionInfo.session_id). */
@@ -117,6 +120,8 @@ export interface RemoteHost {
   destination: string;
   port?: number | null;
   identityFile?: string | null;
+  /** 主机类型，决定显示为「容器」还是「远程主机」；没有时按远程主机。不传时后端保留原值 */
+  kind?: HostKind | null;
   /** 不传时后端保留原值 */
   platform?: RemotePlatform | null;
   /** 不传时后端保留原值（连同 proxyUrl） */

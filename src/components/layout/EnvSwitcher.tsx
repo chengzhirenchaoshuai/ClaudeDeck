@@ -1,15 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { LOCAL_ENV, remoteUri, switchEnv } from '../../lib/remote';
+import { remoteUri, switchEnv } from '../../lib/remote';
+import { envForMode, LOCAL_ENV, RUN_MODES, runModeOf, type RunMode } from '../../lib/run-env';
 import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 
-/** 侧栏顶部的环境切换：本地 / 各远程主机。没有配置远程主机时不显示 */
+/** 各模式的颜色与图标：直装 = 电脑，容器 = 箱子，远程主机 = 服务器 */
+const MODE_STYLE: Record<RunMode, { dot: string; active: string; icon: string }> = {
+  native: {
+    dot: 'bg-success', active: 'bg-success/15 text-success',
+    icon: 'M2 3h12v8H2zM6 14h4M8 11v3',
+  },
+  container: {
+    dot: 'bg-sky-500', active: 'bg-sky-500/15 text-sky-500',
+    icon: 'M8 1.8l5.5 3v6.4L8 14.2l-5.5-3V4.8zM2.5 4.8L8 7.8l5.5-3M8 7.8v6.4',
+  },
+  remote: {
+    dot: 'bg-violet-500', active: 'bg-violet-500/15 text-violet-500',
+    icon: 'M2.5 2.5h11v4.5h-11zM2.5 9h11v4.5h-11zM5 4.8h.01M5 11.2h.01',
+  },
+};
+
+/** 侧栏顶部的运行模式切换：直装 / 容器 / 远程主机，下面一行是当前主机。没有配置主机时不显示 */
 export function EnvSwitcher() {
   const t = useT();
   const hosts = useSessionStore((s) => s.remoteHosts);
+  const hostsLoaded = useSessionStore((s) => s.remoteHostsLoaded);
   const activeEnv = useSettingsStore((s) => s.activeEnv);
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -29,58 +47,84 @@ export function EnvSwitcher() {
     };
   }, [open]);
 
-  if (hosts.length === 0) return null;
-  const isRemote = activeEnv !== LOCAL_ENV;
-  const options = [
-    { id: LOCAL_ENV, label: t('env.local') },
-    ...hosts.map((h) => ({ id: h.id, label: `${t('env.remoteMode')} · ${h.id}` })),
-  ];
-  const current = options.find((o) => o.id === activeEnv) ?? options[0];
+  if (hosts.length === 0 && activeEnv === LOCAL_ENV) return null;
+  const mode = runModeOf(activeEnv, hosts);
+  // 只列出有主机的模式；当前模式总是列出（它的主机可能已不在配置里）
+  const modes = RUN_MODES.filter((m) => m === mode || envForMode(m, hosts, {}) !== null);
+  const siblings = hosts.filter((h) => runModeOf(h.id, hosts) === mode);
+  // 当前主机不在配置里（被删）：照实显示，不能显示成本机
+  const missing = hostsLoaded && mode !== 'native' && !siblings.some((h) => h.id === activeEnv);
+  const canPick = siblings.some((h) => h.id !== activeEnv);
+
+  const pickMode = (m: RunMode) => {
+    setOpen(false);
+    if (m === mode) return;
+    const env = envForMode(m, hosts, useSettingsStore.getState().envPrefs);
+    if (env) switchEnv(env);
+  };
 
   return (
     <div className="px-3 mb-3">
-      <div ref={boxRef} className="relative">
-        <button
-          onClick={() => setOpen((v) => !v)}
-          className={`w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs
-            bg-bg-secondary border transition-smooth
-            ${open ? 'border-accent' : 'border-border-subtle hover:border-border-default'}`}
-          title={current.label}
-        >
-          <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${isRemote ? 'bg-accent' : 'bg-success'}`} />
-          <span className="flex-1 min-w-0 truncate text-left text-text-primary">{current.label}</span>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-            strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
-            className={`flex-shrink-0 text-text-tertiary transition-transform ${open ? 'rotate-180' : ''}`}>
-            <path d="M4 6l4 4 4-4" />
-          </svg>
-        </button>
-        {open && (
-          <div className="absolute left-0 right-0 top-full mt-1 z-50 p-1 rounded-xl
-            bg-bg-secondary border border-border-subtle shadow-lg max-h-64 overflow-y-auto">
-            {options.map((o) => (
-              <button
-                key={o.id}
-                onClick={() => { setOpen(false); if (o.id !== activeEnv) switchEnv(o.id); }}
-                className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-left transition-smooth
-                  ${activeEnv === o.id
-                    ? 'bg-accent/15 text-accent font-medium'
-                    : 'text-text-muted hover:text-text-primary hover:bg-bg-tertiary'}`}
-                title={o.label}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${o.id === LOCAL_ENV ? 'bg-success' : 'bg-accent'}`} />
-                <span className="flex-1 min-w-0 truncate">{o.label}</span>
-                {activeEnv === o.id && (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-                    <path d="M3.5 8.5l3 3 6-7" />
-                  </svg>
-                )}
-              </button>
-            ))}
-          </div>
-        )}
+      <div className="flex gap-1 p-1 rounded-xl bg-bg-secondary border border-border-subtle">
+        {modes.map((m) => (
+          <button
+            key={m}
+            onClick={() => pickMode(m)}
+            aria-pressed={m === mode}
+            title={t(`env.mode.${m}Hint`)}
+            className={`flex-1 min-w-0 flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-xs transition-smooth
+              ${m === mode ? `${MODE_STYLE[m].active} font-medium` : 'text-text-muted hover:text-text-primary hover:bg-bg-tertiary'}`}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+              strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
+              <path d={MODE_STYLE[m].icon} />
+            </svg>
+            <span className="truncate">{t(`env.mode.${m}`)}</span>
+          </button>
+        ))}
       </div>
+      {mode !== 'native' && (
+        <div ref={boxRef} className="relative mt-1">
+          <button
+            onClick={() => setOpen((v) => !v)}
+            disabled={!canPick}
+            className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-left
+              enabled:hover:bg-bg-secondary transition-smooth"
+            title={missing ? t('env.hostMissing').replace('{host}', activeEnv) : activeEnv}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${missing ? 'bg-red-500' : MODE_STYLE[mode].dot}`} />
+            <span className={`flex-1 min-w-0 truncate ${missing ? 'text-red-500' : 'text-text-primary'}`}>
+              {missing ? t('env.hostMissing').replace('{host}', activeEnv) : activeEnv}
+            </span>
+            {canPick && (
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
+                className={`flex-shrink-0 text-text-tertiary transition-transform ${open ? 'rotate-180' : ''}`}>
+                <path d="M4 6l4 4 4-4" />
+              </svg>
+            )}
+          </button>
+          {open && (
+            <div className="absolute left-0 right-0 top-full mt-1 z-50 p-1 rounded-xl
+              bg-bg-secondary border border-border-subtle shadow-lg max-h-64 overflow-y-auto">
+              {siblings.map((h) => (
+                <button
+                  key={h.id}
+                  onClick={() => { setOpen(false); switchEnv(h.id); }}
+                  className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-left transition-smooth
+                    ${activeEnv === h.id
+                      ? `${MODE_STYLE[mode].active} font-medium`
+                      : 'text-text-muted hover:text-text-primary hover:bg-bg-tertiary'}`}
+                  title={h.id}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${MODE_STYLE[mode].dot}`} />
+                  <span className="flex-1 min-w-0 truncate">{h.id}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

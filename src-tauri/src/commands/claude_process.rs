@@ -178,6 +178,8 @@ impl ProcessManager {
 pub struct StartSessionParams {
     pub prompt: String,
     pub cwd: String,
+    /// 前端发送时所处的环境：`local` 或远程主机 id，必须与 cwd 一致，见 `check_run_env`
+    pub run_env: String,
     pub model: Option<String>,
     pub session_id: Option<String>,
     pub allowed_tools: Option<Vec<String>>,

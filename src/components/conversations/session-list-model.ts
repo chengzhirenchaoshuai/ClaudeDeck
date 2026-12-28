@@ -1,5 +1,6 @@
 // 会话列表的数据处理：项目路径换算、按环境/隐藏项目/归档/搜索过滤、按项目分组。
 import { bridge, type SessionListItem, type ContentSearchResult } from '../../lib/tauri-bridge';
+import { isInEnv } from '../../lib/run-env';
 
 let _cachedHomeDir: string | null = null;
 bridge.getHomeDir().then((h) => { _cachedHomeDir = h; }).catch(() => {});
@@ -34,6 +35,14 @@ export function normalizeProjectKey(raw: string): string {
 /** 会话所属项目的分组键（与 groupByProject 一致），置顶项目、本机隐藏项目都按它记录 */
 export function sessionProjectKey(s: SessionListItem): string {
   return normalizeProjectKey(s.project || s.projectDir);
+}
+
+/**
+ * 某个环境下属于该分组的会话。按分组键精确比较，不能用路径结尾匹配：
+ * `~\proj` 会连 `F:\work\proj` 一起匹配上，删除整个项目时会误删。
+ */
+export function sessionsOfProject(sessions: SessionListItem[], projectKey: string, env: string): SessionListItem[] {
+  return sessions.filter((s) => isInEnv(s, env) && sessionProjectKey(s) === projectKey);
 }
 
 /** Extract display label from a project key.
@@ -76,7 +85,7 @@ export function filterSessions(
 ): SessionListItem[] {
   const { activeEnv, showArchived, archivedSessions, searchQuery, displayName, hiddenProjects, showHidden, projectNote } = opts;
   // 本地与远程模式互相隔离：只显示当前环境的会话
-  let result = sessions.filter((s) => (activeEnv === 'local' ? !s.host : s.host === activeEnv));
+  let result = sessions.filter((s) => isInEnv(s, activeEnv));
   result = result.filter((s) => !isTempProject(s.project));
   if (hiddenProjects && hiddenProjects.size > 0 && !showHidden) {
     result = result.filter((s) => !hiddenProjects.has(sessionProjectKey(s)));

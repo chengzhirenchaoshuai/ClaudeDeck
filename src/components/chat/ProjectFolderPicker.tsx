@@ -6,6 +6,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useChatStore, useActiveTab } from '../../stores/chatStore';
 import { useT } from '../../lib/i18n';
+import { isInEnv } from '../../lib/run-env';
 
 /** 路径最后一段，作为文件夹名 */
 function folderName(path: string): string {
@@ -40,7 +41,7 @@ export function ProjectFolderPicker({ disabled = false }: { disabled?: boolean }
   const projects = useMemo(() => {
     const latest = new Map<string, number>();
     for (const s of sessions) {
-      const inEnv = activeEnv === 'local' ? !s.host : s.host === activeEnv;
+      const inEnv = isInEnv(s, activeEnv);
       if (!inEnv || !s.project) continue;
       latest.set(s.project, Math.max(latest.get(s.project) || 0, s.modifiedAt));
     }

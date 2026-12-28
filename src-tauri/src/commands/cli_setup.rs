@@ -10,10 +10,19 @@ pub(crate) struct CliStatus {
     pub(crate) git_bash_missing: bool,
 }
 
+/// 这里的命令只操作本机的 CLI。目录是容器 / 远程主机的，说明用户以为在操作远端，拒绝执行
+fn reject_remote_cwd(cwd: Option<&str>) -> Result<(), String> {
+    if cwd.is_some_and(|c| c.starts_with(commands::remote::REMOTE_SCHEME)) {
+        return Err(err_code!("local_cli_only"));
+    }
+    Ok(())
+}
+
 /// Run a Claude CLI subcommand (e.g. `claude doctor`) as a one-shot process
 /// and return its combined stdout/stderr output.
 #[tauri::command]
 pub(crate) async fn run_claude_command(subcommand: String, cwd: Option<String>) -> Result<String, String> {
+    reject_remote_cwd(cwd.as_deref())?;
     // P1-1: Allowlist safe subcommands
     let allowed = ["doctor", "--version", "config", "mcp"];
     if !allowed.contains(&subcommand.as_str()) {
@@ -66,6 +75,7 @@ pub(crate) async fn run_claude_command(subcommand: String, cwd: Option<String>) 
 /// first plugin subcommand is allowlisted.
 #[tauri::command]
 pub(crate) async fn run_claude_plugin_command(args: Vec<String>, cwd: Option<String>) -> Result<String, String> {
+    reject_remote_cwd(cwd.as_deref())?;
     if args.is_empty() {
         return Err("Claude plugin command requires arguments".to_string());
     }
@@ -1400,6 +1410,13 @@ pub(crate) async fn open_terminal_login() -> Result<(), String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn local_cli_commands_reject_remote_cwd() {
+        assert_eq!(reject_remote_cwd(Some("ssh://gc/workspace/p")).unwrap_err(), "ERR:local_cli_only");
+        assert!(reject_remote_cwd(Some("F:\\AI\\p")).is_ok());
+        assert!(reject_remote_cwd(None).is_ok());
+    }
 
     fn target(current: Option<&str>) -> CliUpdateTarget {
         let native = [

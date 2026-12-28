@@ -147,7 +147,7 @@ function retryAfterThinkingSignatureError(ctx: StreamContext, msg: ResultMessage
         // P0-5: Declare retryId outside try so catch can clean up listeners on failure
         const retryId = `desk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         try {
-          const cwd = useSettingsStore.getState().workingDirectory;
+          const { workingDirectory: cwd, activeEnv: runEnv } = useSettingsStore.getState();
           if (!cwd) return;
           const selectedModel = useSettingsStore.getState().selectedModel;
           const sessionMode = useSettingsStore.getState().sessionMode;
@@ -183,6 +183,7 @@ function retryAfterThinkingSignatureError(ctx: StreamContext, msg: ResultMessage
           const session = await bridge.startSession({
             prompt: retryText,
             cwd,
+            run_env: runEnv,
             session_id: retryId,
             // No resume_session_id — fresh start to avoid thinking signature issue
             ...cliLaunchArgs(

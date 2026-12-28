@@ -8,6 +8,7 @@ import { bridge, isRemotePath, SessionListItem, onCliSessionsChanged } from '../
 import { isSessionLocked } from '../../lib/rewind-lock';
 import { applyDiskSession, syncSession } from '../../lib/session-sync';
 import { startReconnect } from '../../hooks/stream/reconnect';
+import { isInEnv } from '../../lib/run-env';
 import { disposableListen } from '../../lib/disposable-listen';
 import { buildResumeCommand } from '../../lib/resume-command';
 import { listen } from '@tauri-apps/api/event';
@@ -26,11 +27,17 @@ import {
   groupByProject,
   isTempProject,
   sessionProjectKey,
+  sessionsOfProject,
   sessionSortTime,
   findContentOnlyMatches,
 } from './session-list-model';
 import { usePinnedArchived } from './usePinnedArchived';
 import { noteFor, useProjectNoteStore } from '../../stores/projectNoteStore';
+
+/** 当前环境下属于该项目分组的会话 */
+function currentProjectSessions(projectKey: string): SessionListItem[] {
+  return sessionsOfProject(useSessionStore.getState().sessions, projectKey, useSettingsStore.getState().activeEnv);
+}
 
 // --- Context menu types ---
 
@@ -143,13 +150,13 @@ export function ConversationList() {
         if (lastId) {
           const sessions = useSessionStore.getState().sessions;
           const match = findSessionInEnv(sessions, lastId);
-          if (match) {
+          if (match && isInEnv(match, useSettingsStore.getState().activeEnv)) {
             handleLoadSession(match);
           }
         }
       }
     });
-    // 远程会话经 ssh 读取较慢，只在启动时拉取一次，之后在设置的“远程连接”里手动刷新
+    // 远程会话经 ssh 读取较慢，只在启动时拉取一次，之后在设置的“容器与远程”里手动刷新
     useSessionStore.getState().fetchRemoteSessions();
     const interval = setInterval(fetchSessions, 30000);
     return () => clearInterval(interval);
@@ -245,7 +252,7 @@ export function ConversationList() {
     if (hiddenProjects.size === 0) return 0;
     const present = new Set<string>();
     for (const s of sessions) {
-      const inEnv = activeEnv === 'local' ? !s.host : s.host === activeEnv;
+      const inEnv = isInEnv(s, activeEnv);
       if (!inEnv || isTempProject(s.project)) continue;
       const key = sessionProjectKey(s);
       if (hiddenProjects.has(key)) present.add(key);
@@ -379,6 +386,18 @@ export function ConversationList() {
     }
   }, [selectedId, setSelected, t]);
 
+  // 切换环境后重新打开上次在该环境里看的会话；切换的同时已新建对话（selectedSessionId 有值）时不打扰
+  const shownEnvRef = useRef(activeEnv);
+  useEffect(() => {
+    if (shownEnvRef.current === activeEnv) return;
+    shownEnvRef.current = activeEnv;
+    const { sessions: all, selectedSessionId } = useSessionStore.getState();
+    const lastId = useSettingsStore.getState().envPrefs[activeEnv]?.lastSessionId;
+    if (selectedSessionId || !lastId) return;
+    const match = all.find((s) => s.id === lastId && isInEnv(s, activeEnv));
+    if (match) void handleLoadSession(match);
+  }, [activeEnv, handleLoadSession]);
+
   // --- Delete handlers ---
   const executeDelete = useCallback(async (sessionId: string, sessionPath: string) => {
     // 回退、切换新会话期间要读写这个会话的文件，不能删
@@ -413,24 +432,14 @@ export function ConversationList() {
 
   // Delete all in project → confirm dialog
   const handleDeleteAllInProject = useCallback((projectKey: string) => {
-    const suffix = projectKey.replace(/^~/, '');
-    const allSessions = useSessionStore.getState().sessions;
-    const projectSessions = allSessions.filter((s) => {
-      const raw = s.project || s.projectDir;
-      return raw.endsWith(suffix);
-    });
+    const projectSessions = currentProjectSessions(projectKey);
     if (projectSessions.length === 0) return;
     setDeleteAllTarget({ projectKey, count: projectSessions.length });
   }, []);
 
   const confirmDeleteAll = useCallback(async () => {
     if (!deleteAllTarget) return;
-    const suffix = deleteAllTarget.projectKey.replace(/^~/, '');
-    const allSessions = useSessionStore.getState().sessions;
-    const projectSessions = allSessions.filter((s) => {
-      const raw = s.project || s.projectDir;
-      return raw.endsWith(suffix);
-    });
+    const projectSessions = currentProjectSessions(deleteAllTarget.projectKey);
     for (const session of projectSessions) {
       await executeDelete(session.id, session.path);
     }
@@ -442,12 +451,7 @@ export function ConversationList() {
   // 之后逐个点开就是秒开（内容没变时完全不用再传输）。限制并发数，避免同时打开太多 ssh 连接。
   const [loadingAllProject, setLoadingAllProject] = useState<string | null>(null);
   const handleLoadAllInProject = useCallback(async (projectKey: string) => {
-    const suffix = projectKey.replace(/^~/, '');
-    const allSessions = useSessionStore.getState().sessions;
-    const targets = allSessions.filter((s) => {
-      const raw = s.project || s.projectDir;
-      return s.host && raw.endsWith(suffix) && s.path;
-    });
+    const targets = currentProjectSessions(projectKey).filter((s) => s.host && s.path);
     if (targets.length === 0) return;
 
     setLoadingAllProject(projectKey);
@@ -514,12 +518,7 @@ export function ConversationList() {
   }, [t]);
 
   const handleNewSessionInProject = useCallback((projectKey: string) => {
-    const suffix = projectKey.replace(/^~/, '');
-    const allSessions = useSessionStore.getState().sessions;
-    const match = allSessions.find((s) => {
-      const raw = s.project || s.projectDir;
-      return raw.endsWith(suffix);
-    });
+    const match = currentProjectSessions(projectKey)[0];
     const realPath = match ? (match.project || match.projectDir) : resolveProjectPath(projectKey);
     useSettingsStore.getState().setWorkingDirectory(realPath);
     const currentTabId = useSessionStore.getState().selectedSessionId;
@@ -673,12 +672,7 @@ export function ConversationList() {
 
   // Folder operation handlers (resolve projectKey to real path)
   const resolveRealPathFromKey = useCallback((projectKey: string): string => {
-    const suffix = projectKey.replace(/^~/, '');
-    const allSessions = useSessionStore.getState().sessions;
-    const match = allSessions.find((s) => {
-      const raw = s.project || s.projectDir;
-      return raw.endsWith(suffix);
-    });
+    const match = currentProjectSessions(projectKey)[0];
     const realPath = match ? (match.project || match.projectDir) : resolveProjectPath(projectKey);
     return realPath;
   }, []);

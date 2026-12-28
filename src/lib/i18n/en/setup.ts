@@ -87,6 +87,7 @@ export default {
   'setup.ready': 'All set!',
   'setup.readyDesc': 'Claude Code CLI is installed and authenticated. You\'re ready to go.',
   'setup.start': 'Get Started',
+  'setup.useHost': 'Only using a container or remote host? Add it, no local install needed',
   'setup.skip': 'Skip',
   'setup.version': 'Version',
   'setup.gitBashMissing': 'Git for Windows Required',

@@ -18,6 +18,7 @@ import { APP_NAME } from '../../lib/edition';
 
 /** Start a new draft conversation for the given folder and pre-warm the CLI process */
 async function startDraftSession(folderPath: string) {
+  const runEnv = useSettingsStore.getState().activeEnv;
   useSettingsStore.getState().setWorkingDirectory(folderPath);
   const currentTab = useSessionStore.getState().selectedSessionId;
   if (currentTab) useChatStore.getState().resetTab(currentTab);
@@ -84,6 +85,7 @@ async function startDraftSession(folderPath: string) {
     const session = await bridge.startSession({
       prompt: '',  // empty = pre-warm, no message sent
       cwd: folderPath,
+      run_env: runEnv,
       session_id: preWarmId,
       ...cliLaunchArgs(resolvedModel, resolveThinkingLevelForProvider(selectedModel, thinkingSetting)),
       provider_id: providerId || undefined,
@@ -161,8 +163,8 @@ export function WelcomeScreen() {
     }
   }, [t]);
 
-  // Show SetupWizard if setup has not been completed
-  if (!setupCompleted) {
+  // 向导只检查、安装本机的 CLI，容器 / 远程主机模式用不到
+  if (!setupCompleted && !isRemoteEnv) {
     return <SetupWizard />;
   }
 

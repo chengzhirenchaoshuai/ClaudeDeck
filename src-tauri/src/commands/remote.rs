@@ -41,6 +41,9 @@ pub struct RemoteHost {
     pub destination: String,
     pub port: Option<u16>,
     pub identity_file: Option<String>,
+    /// 主机类型：`"container"`（容器）或 `"remote"`，只影响界面归类。旧配置没有这个字段，按 remote 处理
+    #[serde(default)]
+    pub kind: Option<String>,
     /// 远端平台：`"windows"` 或 `"linux"`。旧配置没有这个字段，按 Windows 处理
     #[serde(default)]
     pub platform: Option<String>,
@@ -175,6 +178,10 @@ fn validate_host(host: &RemoteHost) -> Result<(), String> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !id_ok {
         return Err(err_code!("host_name_invalid"));
+    }
+    // 与本机环境的标识同名会分不清在哪边运行
+    if host.id.eq_ignore_ascii_case(super::session_process::LOCAL_ENV) {
+        return Err(err_code!("host_name_reserved"));
     }
     let dest = host.destination.trim();
     // 以 - 开头会被 ssh 当作选项（如 -oProxyCommand=...），必须拒绝
@@ -2189,6 +2196,11 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
             return Err(err_detail(err_code!("unknown_platform"), p));
         }
     }
+    if let Some(k) = host.kind.as_deref() {
+        if k != "container" && k != "remote" {
+            return Err(err_detail(err_code!("unknown_host_kind"), k));
+        }
+    }
     match host.network.as_deref() {
         None | Some("auto") | Some("transparent") => {}
         Some("fixed") => validate_proxy_url(host.fixed_proxy())?,
@@ -2215,6 +2227,9 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
         Some(existing) => {
             if host.platform.is_none() {
                 host.platform = existing.platform.take();
+            }
+            if host.kind.is_none() {
+                host.kind = existing.kind.take();
             }
             if host.mounts.is_none() {
                 host.mounts = existing.mounts.take();
@@ -2703,6 +2718,7 @@ mod tests {
     fn old_host_config_defaults_to_windows() {
         let h: RemoteHost = serde_json::from_str(r#"{"id":"h","destination":"win-pc","port":null,"identityFile":null}"#).unwrap();
         assert!(!h.is_linux());
+        assert!(h.kind.is_none());
         let h: RemoteHost = serde_json::from_str(r#"{"id":"h","destination":"gc","platform":"linux"}"#).unwrap();
         assert!(h.is_linux());
     }
@@ -2863,6 +2879,7 @@ mod tests {
         assert!(validate_host(&host("win-pc_1.lan", "me@win-pc")).is_ok());
         // 名称会拼进 ssh://<名称>/ URI，只允许安全字符
         assert!(validate_host(&host("", "win-pc")).is_err());
+        assert!(validate_host(&host("local", "win-pc")).is_err());
         assert!(validate_host(&host("a/b", "win-pc")).is_err());
         assert!(validate_host(&host("中文", "win-pc")).is_err());
         assert!(validate_host(&host(&"a".repeat(33), "win-pc")).is_err());

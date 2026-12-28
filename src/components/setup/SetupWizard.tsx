@@ -186,6 +186,11 @@ export function SetupWizard() {
                 transition-smooth mt-2 cursor-pointer">
               {t('setup.skip')}
             </button>
+            {/* 只用容器或远程主机时本机不需要装 CLI；加好主机后在侧栏切换模式 */}
+            <button onClick={() => useSettingsStore.getState().openSettings('remote')}
+              className="block mx-auto text-xs text-accent hover:underline cursor-pointer">
+              {t('setup.useHost')}
+            </button>
           </div>
         )}
 

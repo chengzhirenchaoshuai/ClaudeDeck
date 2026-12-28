@@ -5,6 +5,7 @@ import { useBackgroundTaskStore } from './backgroundTaskStore';
 import { useProjectNoteStore } from './projectNoteStore';
 import { showToast } from '../components/shared/Toast';
 import { t } from '../lib/i18n';
+import { isInEnv } from '../lib/run-env';
 
 /** 从 ssh://<主机>/<路径> 中取出主机 id；本机路径返回 undefined */
 export function hostOfPath(p: string): string | undefined {
@@ -141,7 +142,7 @@ export function findSessionInEnv(sessions: SessionListItem[], id: string | null)
   const matches = sessions.filter((s) => s.id === id);
   if (matches.length <= 1) return matches[0];
   const env = useSettingsStore.getState().activeEnv;
-  return matches.find((s) => (env === 'local' ? !s.host : s.host === env)) ?? matches[0];
+  return matches.find((s) => isInEnv(s, env)) ?? matches[0];
 }
 
 /** Persist the last active session ID so app restart can auto-restore */
@@ -176,6 +177,8 @@ interface SessionState {
   remoteSessions: SessionListItem[];
   /** 已配置的远程主机 */
   remoteHosts: RemoteHost[];
+  /** 主机配置是否已成功读过：没读到之前不能断定当前主机已被删除 */
+  remoteHostsLoaded: boolean;
   /** 远程主机读取失败的原因，key 为主机 id */
   remoteErrors: Record<string, string>;
   isRemoteLoading: boolean;
@@ -317,6 +320,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   sessions: [],
   remoteSessions: [],
   remoteHosts: [],
+  remoteHostsLoaded: false,
   remoteErrors: {},
   isRemoteLoading: false,
   isLoading: false,
@@ -385,7 +389,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   loadRemoteHosts: async () => {
     const hosts = await bridge.listRemoteHosts();
-    set({ remoteHosts: hosts });
+    set({ remoteHosts: hosts, remoteHostsLoaded: true });
     return hosts;
   },
 
@@ -396,11 +400,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       const hosts = await get().loadRemoteHosts();
       // 先显示上次的缓存：ssh 读取较慢，主机连不上时也不至于一片空白
       await get().loadCachedRemoteSessions();
-      // 当前所处的远程主机已被删除时，退回本地模式
-      const { activeEnv, setActiveEnv } = useSettingsStore.getState();
-      if (activeEnv !== 'local' && !hosts.some((h) => h.id === activeEnv)) {
-        setActiveEnv('local');
-      }
+      // 当前所处的主机不在配置里时不自动退回本机：否则用户以为还在容器 / 远程主机里，
+      // 下一条消息却在本机运行。环境切换处会标明主机已不存在，由用户自己切换
       // 先把上次没推上去的改名补推，再拉列表：顺序反了的话，待推的名字会被远端的旧值盖回去
       await Promise.all([get().flushPendingRemoteNames(), get().flushPendingRemoteArchives()]);
       const results = await Promise.allSettled(hosts.map((h) => bridge.listRemoteSessions(h.id)));

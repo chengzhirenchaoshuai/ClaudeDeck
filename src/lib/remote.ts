@@ -3,8 +3,9 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useChatStore } from '../stores/chatStore';
 import { useAgentStore } from '../stores/agentStore';
 import { localToRemote, remoteToLocal } from './remote-mount';
+import { LOCAL_ENV } from './run-env';
 
-export const LOCAL_ENV = 'local';
+export { LOCAL_ENV };
 
 /**
  * 拼出远程项目 URI：ssh://<主机>/<远端路径>，路径为空返回空串。
@@ -103,12 +104,18 @@ function saveCurrentTab() {
   }
 }
 
-/** 切换环境（本地 / 远程主机）：保存当前标签状态，取消选中会话，并清空工作目录 */
+/**
+ * 切换环境（直装 / 容器 / 远程主机）：保存当前标签状态，取消选中会话，换成目标环境自己的设置。
+ * 必须先取消选中再换设置：权限模式一变就会同步给选中会话的进程，那个进程还属于上一个环境。
+ */
 export function switchEnv(env: string) {
   if (useSettingsStore.getState().activeEnv === env) return;
   saveCurrentTab();
+  const lastSessionId = useSessionStore.getState().selectedSessionId;
   useSessionStore.getState().setSelectedSession(null);
-  useSettingsStore.getState().setActiveEnv(env);
+  // Ctrl+Tab 只在当前环境内切换：不留下上一个环境的会话
+  useSessionStore.setState({ previousSessionId: null });
+  useSettingsStore.getState().setActiveEnv(env, lastSessionId);
   // 远程会话没有实时同步，进入远程环境时刷新一次
   if (env !== LOCAL_ENV) useSessionStore.getState().fetchRemoteSessions();
 }

@@ -7,6 +7,23 @@ use crate::*;
 /// 代价是 CLI 不再按 SDK 宿主对待本进程（与终端一致，例如会多出 Artifact 工具），控制协议与文件检查点不受影响。
 const APP_ENTRYPOINT: &str = "claudedeck";
 
+/// 本机环境的标识，与前端 `run-env.ts` 的 LOCAL_ENV 一致
+pub(crate) const LOCAL_ENV: &str = "local";
+
+/// 核对 cwd 是否属于前端所处的环境，返回远程目标（本机为 None）。
+/// 两者不一致说明界面状态错乱：宁可不启动，也不能让用户以为在容器 / 远程主机里、实际在本机运行。
+fn check_run_env(cwd: &str, run_env: &str) -> Result<Option<(String, String)>, String> {
+    let target = commands::remote::parse_remote_uri(cwd);
+    if target.is_none() && cwd.starts_with(commands::remote::REMOTE_SCHEME) {
+        return Err(err_code!("invalid_remote_uri"));
+    }
+    let actual = target.as_ref().map_or(LOCAL_ENV, |(host, _)| host.as_str());
+    if actual != run_env {
+        return Err(err_code!("run_env_mismatch", run_env, actual));
+    }
+    Ok(target)
+}
+
 #[tauri::command]
 pub(crate) async fn start_claude_session(
     app: AppHandle,
@@ -14,6 +31,10 @@ pub(crate) async fn start_claude_session(
     stdin_mgr: State<'_, StdinManager>,
     params: StartSessionParams,
 ) -> Result<SessionInfo, String> {
+    // 远程项目（cwd 为 ssh://<主机>/<路径>）：经 ssh 在远端运行 claude，使用远端自己的配置。
+    // 不注入本机 Provider 环境变量与模型映射，也不需要本机的 claude / git-bash。
+    let remote_target = check_run_env(&params.cwd, &params.run_env)?;
+
     let session_id = params
         .session_id
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -80,10 +101,6 @@ pub(crate) async fn start_claude_session(
     args.push(permission_mode.to_string());
     args.push("--permission-prompt-tool".to_string());
     args.push("stdio".to_string());
-
-    // 远程项目（cwd 为 ssh://<主机>/<路径>）：经 ssh 在远端运行 claude，使用远端自己的配置。
-    // 不注入本机 Provider 环境变量与模型映射，也不需要本机的 claude / git-bash。
-    let remote_target = commands::remote::parse_remote_uri(&params.cwd);
 
     // Extended thinking + effort level
     // 跟随 CLI 且未手动选择档位时为 None：不传 --settings、不设 effort，沿用 CLI 配置
@@ -946,6 +963,21 @@ pub(crate) async fn list_active_processes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_env_must_match_cwd() {
+        assert_eq!(check_run_env("F:\\AI\\p", "local"), Ok(None));
+        assert_eq!(
+            check_run_env("ssh://gc/workspace/p", "gc").unwrap().map(|(host, _)| host),
+            Some("gc".to_string())
+        );
+        // 界面在容器里、目录却是本机的：绝不能在本机启动
+        assert_eq!(check_run_env("F:\\AI\\p", "gc").unwrap_err(), "ERR:run_env_mismatch:gc:local");
+        assert_eq!(check_run_env("ssh://gc/workspace/p", "local").unwrap_err(), "ERR:run_env_mismatch:local:gc");
+        assert_eq!(check_run_env("ssh://other/workspace/p", "gc").unwrap_err(), "ERR:run_env_mismatch:gc:other");
+        // 残缺的远程路径不能当成本机目录
+        assert_eq!(check_run_env("ssh://gc", "local").unwrap_err(), "ERR:invalid_remote_uri");
+    }
 
     #[test]
     fn control_success_returns_inner_response() {

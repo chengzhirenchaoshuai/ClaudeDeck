@@ -83,6 +83,8 @@ export function InputBar() {
   const sessionMetaLive = useActiveTab((t) => t.sessionMeta);
   const activityPhase = useActiveTab((t) => t.activityStatus.phase);
   const workingDirectory = useSettingsStore((s) => s.workingDirectory);
+  // 与 workingDirectory 同一次渲染取值：发送准备期间切换了环境，也不会拿到两边混合的值
+  const runEnv = useSettingsStore((s) => s.activeEnv);
   const selectedModel = useSettingsStore((s) => s.selectedModel);
   const ctrlEnterToSend = useSettingsStore((s) => s.ctrlEnterToSend);
 
@@ -236,6 +238,7 @@ export function InputBar() {
       text: prepared.text,
       rawInput,
       workingDirectory,
+      runEnv,
       selectedModel,
       t,
       spawning: spawningRef.current,
@@ -246,7 +249,7 @@ export function InputBar() {
       handleStderrLine,
     });
   }, [
-    workingDirectory, selectedModel, files, clearFiles, t,
+    workingDirectory, runEnv, selectedModel, files, clearFiles, t,
     setInputSync, executeImmediateCommand, handleStreamMessage, handleStderrLine,
   ]);
 

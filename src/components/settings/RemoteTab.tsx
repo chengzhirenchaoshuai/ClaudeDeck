@@ -10,9 +10,11 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore } from '../../stores/usageStore';
 import { useRateLimitsStore } from '../../stores/rateLimitsStore';
 import { hostSource } from '../../lib/cli-source';
-import { startRemoteProject } from '../../lib/remote';
+import { LOCAL_ENV, startRemoteProject, switchEnv } from '../../lib/remote';
+import { runModeOf, type HostKind } from '../../lib/run-env';
 import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
+import { showToast } from '../shared/Toast';
 import { RemoteErrorText } from './RemoteErrorText';
 import { buildTestSteps } from './remote-test-steps';
 import { SshEffectiveHint } from './SshEffectiveHint';
@@ -30,6 +32,7 @@ const EMPTY_FORM = {
   destination: '',
   port: '',
   identityFile: '',
+  kind: 'remote' as HostKind,
   /** 空串表示交给测试连接自动识别 */
   platform: '' as RemotePlatform | '',
   network: 'auto' as RemoteNetwork,
@@ -131,6 +134,7 @@ export function RemoteTab() {
         destination: form.destination.trim(),
         port,
         identityFile: form.identityFile.trim() || null,
+        kind: form.kind,
         // 选“自动识别”时不传，后端保留测试连接识别出的结果
         platform: form.platform || null,
         network: form.network,
@@ -164,6 +168,7 @@ export function RemoteTab() {
       destination: host.destination,
       port: host.port ? String(host.port) : '',
       identityFile: host.identityFile ?? '',
+      kind: host.kind ?? 'remote',
       platform: host.platform ?? '',
       network: host.network ?? 'auto',
       proxyUrl: host.proxyUrl ?? '',
@@ -180,8 +185,19 @@ export function RemoteTab() {
 
   const handleDelete = async (id: string) => {
     if (!confirm(t('remote.confirmDelete'))) return;
-    await bridge.deleteRemoteHost(id).catch(() => {});
+    try {
+      await bridge.deleteRemoteHost(id);
+    } catch (e) {
+      showToast(String(e), 'error');
+      return;
+    }
+    // 先切走再清记录：切换时会记下离开的环境的设置
+    if (useSettingsStore.getState().activeEnv === id) {
+      switchEnv(LOCAL_ENV);
+      showToast(t('env.switchedToLocal').replace('{host}', id), 'info');
+    }
     useSettingsStore.getState().clearRecentRemotePaths(id);
+    useSettingsStore.getState().clearEnvPrefs(id);
     await loadHosts();
     fetchRemoteSessions();
   };
@@ -332,6 +348,15 @@ export function RemoteTab() {
             {editingId && <div className="mt-1 text-[11px] text-text-tertiary">{t('remote.nameLocked')}</div>}
           </label>
           <label className="block text-xs text-text-secondary">
+            {t('remote.kind')}
+            <span className="ml-2 text-text-tertiary">{t('remote.kindHint')}</span>
+            <select className={`${INPUT_CLS} mt-1`} value={form.kind}
+              onChange={(e) => setForm({ ...form, kind: e.target.value as HostKind })}>
+              <option value="container">{t('env.mode.container')}</option>
+              <option value="remote">{t('env.mode.remote')}</option>
+            </select>
+          </label>
+          <label className="block text-xs text-text-secondary">
             {t('remote.dest')}
             <span className="ml-2 text-text-tertiary">{t('remote.destHint')}</span>
             <input className={`${INPUT_CLS} mt-1`} list="ssh-config-hosts" value={form.destination}
@@ -436,6 +461,9 @@ export function RemoteTab() {
                 <span className="text-[13px] font-medium text-text-primary">{host.id}</span>
                 <span className="ml-2 text-xs text-text-tertiary">
                   {host.destination}{host.port ? `:${host.port}` : ''}
+                </span>
+                <span className="ml-2 px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
+                  {t(`env.mode.${runModeOf(host.id, hosts)}`)}
                 </span>
                 {host.platform && (
                   <span className="ml-2 px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">

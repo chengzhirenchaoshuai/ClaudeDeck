@@ -8,6 +8,7 @@ import {
 } from '../lib/deepseek-models';
 import { DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN, migrateLegacySkin, type SkinId } from '../lib/themes';
 import { isRemotePath } from '../lib/tauri-bridge';
+import { envOfPath, LOCAL_ENV } from '../lib/run-env';
 import { useProviderStore } from './providerStore';
 
 // --- Types ---
@@ -29,6 +30,20 @@ export type ModelId =
   | 'claude-sonnet-4-6'
   | 'claude-haiku-4-5-20251001';
 export type SessionMode = 'code' | 'ask' | 'plan' | 'auto' | 'bypass';
+/** 每个环境（本机 / 各主机）各记各的设置：离开环境时存下，回来时恢复 */
+export interface EnvPrefs {
+  workingDirectory: string;
+  /** 离开时打开的会话，回来时重新打开 */
+  lastSessionId: string | null;
+  selectedModel: string;
+  thinkingLevel: ThinkingLevel;
+  sessionMode: SessionMode;
+  defaultModel: string;
+  defaultThinkingLevel: ThinkingLevel;
+  /** 离开这个环境的时间，切到「容器 / 远程主机」模式时进入最近用过的那台 */
+  leftAt: number;
+}
+export type SettingsTab = 'general' | 'interface' | 'provider' | 'network' | 'cli' | 'localModels' | 'mcp' | 'remote';
 export type FontFamily = 'system' | 'microsoft' | 'sourceHan' | 'lxgw' | 'mono';
 /** CLI permission mode for the SDK control protocol */
 export type CliPermissionMode = 'acceptEdits' | 'default' | 'plan' | 'auto' | 'bypassPermissions';
@@ -152,6 +167,8 @@ interface SettingsState {
   secondaryPanelTab: SecondaryPanelTab;
   secondaryPanelWidth: number;
   settingsOpen: boolean;
+  /** 设置面板打开时停在哪一页（不持久化） */
+  settingsTab: SettingsTab;
   /** 用量面板是否打开（不持久化） */
   usageOpen: boolean;
   /** 用量面板打开时默认停在哪个 Tab（不持久化） */
@@ -161,6 +178,8 @@ interface SettingsState {
   workingDirectory: string;
   /** 当前环境：'local' 表示本机，否则为远程主机 id。本地与远程模式互相隔离 */
   activeEnv: string;
+  /** 不在当前的那些环境各自的设置，键为环境（local 或主机 id） */
+  envPrefs: Record<string, EnvPrefs>;
   selectedModel: string;
   sessionMode: SessionMode;
   locale: Locale;
@@ -253,6 +272,9 @@ interface SettingsState {
   setSecondaryTab: (tab: SecondaryPanelTab) => void;
   setSecondaryPanelWidth: (width: number) => void;
   toggleSettings: () => void;
+  setSettingsTab: (tab: SettingsTab) => void;
+  /** 打开设置并停在指定页 */
+  openSettings: (tab: SettingsTab) => void;
   /** 消息区右侧的轮次导航条是否收起 */
   timelineHidden: boolean;
   toggleTimeline: () => void;
@@ -260,8 +282,10 @@ interface SettingsState {
   systemNotifications: boolean;
   toggleSystemNotifications: () => void;
   setWorkingDirectory: (dir: string) => void;
-  /** 切换环境，并清空工作目录（本地与远程的项目路径互不通用） */
-  setActiveEnv: (env: string) => void;
+  /** 切换环境：存下当前环境的设置，恢复目标环境的。界面上切换请用 lib/remote.ts 的 switchEnv */
+  setActiveEnv: (env: string, lastSessionId?: string | null) => void;
+  /** 删掉某台主机的设置（删除主机时用） */
+  clearEnvPrefs: (env: string) => void;
   setSelectedModel: (model: string) => void;
   setSessionMode: (mode: SessionMode) => void;
   setLocale: (locale: Locale) => void;
@@ -351,12 +375,14 @@ export const useSettingsStore = create<SettingsState>()(
       secondaryPanelTab: 'files',
       secondaryPanelWidth: 300,
       settingsOpen: false,
+      settingsTab: 'general',
       usageOpen: false,
       usageModalTab: 'usage',
       customModelPrices: {},
       agentPanelOpen: false,
       workingDirectory: '',
-      activeEnv: 'local',
+      activeEnv: LOCAL_ENV,
+      envPrefs: {},
       selectedModel: CLI_DEFAULT,
       sessionMode: 'bypass',
       locale: 'zh',
@@ -437,13 +463,57 @@ export const useSettingsStore = create<SettingsState>()(
       toggleSettings: () =>
         set((state) => ({
           settingsOpen: !state.settingsOpen,
+          settingsTab: 'general',
         })),
 
-      setWorkingDirectory: (dir) =>
-        set(() => ({ workingDirectory: dir })),
+      setSettingsTab: (tab) => set({ settingsTab: tab }),
+      openSettings: (tab) => set({ settingsOpen: true, settingsTab: tab }),
 
-      setActiveEnv: (env) =>
-        set((state) => (state.activeEnv === env ? {} : { activeEnv: env, workingDirectory: '' })),
+      // 工作目录必须属于当前环境，否则界面显示在容器 / 远程主机里，claude 却在本机运行（或反过来）。
+      // 不属于时清空：没有工作目录就发不出消息
+      setWorkingDirectory: (dir) =>
+        set((state) => {
+          if (dir && envOfPath(dir) !== state.activeEnv) {
+            console.warn('[ClaudeDeck] 工作目录不属于当前环境，已清空:', { dir, activeEnv: state.activeEnv });
+            return { workingDirectory: '' };
+          }
+          return { workingDirectory: dir };
+        }),
+
+      setActiveEnv: (env, lastSessionId = null) =>
+        set((state) => {
+          if (state.activeEnv === env) return {};
+          const { workingDirectory, selectedModel, thinkingLevel, sessionMode, defaultModel, defaultThinkingLevel } = state;
+          const left: EnvPrefs = {
+            workingDirectory, lastSessionId, selectedModel, thinkingLevel, sessionMode,
+            defaultModel, defaultThinkingLevel, leftAt: Date.now(),
+          };
+          const next: EnvPrefs = state.envPrefs[env] ?? {
+            ...left,
+            workingDirectory: '',
+            // 第一次进入的环境不沿用「跳过权限」：在容器里放开的权限不能带到本机，要在新环境里自己选
+            sessionMode: sessionMode === 'bypass' ? 'code' : sessionMode,
+          };
+          return {
+            activeEnv: env,
+            envPrefs: { ...state.envPrefs, [state.activeEnv]: left },
+            workingDirectory: envOfPath(next.workingDirectory) === env ? next.workingDirectory : '',
+            defaultModel: next.defaultModel,
+            defaultThinkingLevel: next.defaultThinkingLevel,
+            // 跟随 CLI 时模型按会话记忆，没有打开会话就用默认值（与 chatStore 里的订阅一致）
+            selectedModel: state.followCli ? next.defaultModel : next.selectedModel,
+            thinkingLevel: state.followCli ? next.defaultThinkingLevel : next.thinkingLevel,
+            sessionMode: next.sessionMode,
+          };
+        }),
+
+      clearEnvPrefs: (env) =>
+        set((state) => {
+          if (!(env in state.envPrefs)) return {};
+          const next = { ...state.envPrefs };
+          delete next[env];
+          return { envPrefs: next };
+        }),
 
       setSelectedModel: (model) =>
         set(() => ({ selectedModel: model })),
@@ -590,7 +660,7 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'tokenicode-settings',
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 31,
+      version: 32,
       migrate: (persistedState: unknown, version: number) => {
         const persisted = persistedState as Record<string, unknown>;
         if (version === 0) {
@@ -743,6 +813,10 @@ export const useSettingsStore = create<SettingsState>()(
           delete persisted.lastCliModel;
           persisted.lastCliModels = {};
         }
+        if (version < 32) {
+          // 新增：工作目录、模型、权限模式等按环境分开记。现有的值算当前环境的，其他环境第一次进入时再建
+          persisted.envPrefs = {};
+        }
         return persisted;
       },
       partialize: (state) => ({
@@ -753,6 +827,7 @@ export const useSettingsStore = create<SettingsState>()(
         secondaryPanelWidth: state.secondaryPanelWidth,
         workingDirectory: state.workingDirectory,
         activeEnv: state.activeEnv,
+        envPrefs: state.envPrefs,
         selectedModel: state.selectedModel,
         sessionMode: state.sessionMode,
         locale: state.locale,

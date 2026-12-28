@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { bridge, type ClaudePluginInfo } from '../../lib/tauri-bridge';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { LOCAL_ENV } from '../../lib/run-env';
+import { LocalOnlyNotice } from '../shared/LocalOnlyNotice';
 
 type InstallScope = 'user' | 'project' | 'local';
 
@@ -125,7 +127,13 @@ function PluginCard({
   );
 }
 
+/** 插件命令只在本机执行：容器 / 远程主机模式下不加载，免得误改本机的插件 */
 export function PluginsPanel() {
+  const isNative = useSettingsStore((s) => s.activeEnv === LOCAL_ENV);
+  return isNative ? <LocalPluginsPanel /> : <LocalOnlyNotice className="m-3" />;
+}
+
+function LocalPluginsPanel() {
   const cwd = useSettingsStore((s) => s.workingDirectory);
   const [installed, setInstalled] = useState<ClaudePluginInfo[]>([]);
   const [available, setAvailable] = useState<ClaudePluginInfo[]>([]);

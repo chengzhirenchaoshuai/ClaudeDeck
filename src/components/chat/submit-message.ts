@@ -302,6 +302,8 @@ interface LaunchDeps {
   text: string;
   rawInput: string;
   workingDirectory: string;
+  /** 发送时所处的环境，见 StartSessionParams.run_env */
+  runEnv: string;
   selectedModel: string;
   t: Translate;
   spawning: SpawningSessions;
@@ -314,7 +316,7 @@ interface LaunchDeps {
 
 /** 阶段 3：开始新一轮。已有可用进程时写入 stdin，否则启动新进程（历史会话用 --resume 续接） */
 export async function launchTurn({
-  tabId, text, rawInput, workingDirectory, selectedModel, t, spawning,
+  tabId, text, rawInput, workingDirectory, runEnv, selectedModel, t, spawning,
   lastStderrRef, autoCompactFiredRef, exitPlanModeSeenRef, handleStreamMessage, handleStderrLine,
 }: LaunchDeps): Promise<void> {
   const turnStartedAt = Date.now();
@@ -460,6 +462,7 @@ export async function launchTurn({
     const session = await bridge.startSession({
       prompt: text,
       cwd,
+      run_env: runEnv,
       session_id: preGeneratedId,
       resume_session_id: existingSessionId || undefined,
       // 回退后的第一次启动：续接到回退点并分叉出新会话，模型只记得回退点之前的历史

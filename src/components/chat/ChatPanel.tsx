@@ -10,6 +10,8 @@ import { UsageChip } from '../usage/UsageChip';
 import { useFileStore } from '../../stores/fileStore';
 import { isLightboxImage, openChatFile } from '../shared/open-chat-file';
 import { toSessionFilePath } from '../../lib/remote';
+import { isRemotePath } from '../../lib/tauri-bridge';
+import { runModeOf } from '../../lib/run-env';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentPanel } from '../agents/AgentPanel';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -46,6 +48,7 @@ export function ChatPanel() {
   const pendingUserMessages = useActiveTab((t) => t.pendingUserMessages);
   const sidebarOpen = useSettingsStore((s) => s.sidebarOpen);
   const activeEnv = useSettingsStore((s) => s.activeEnv);
+  const runMode = useSessionStore((s) => runModeOf(activeEnv, s.remoteHosts));
   const toggleSidebar = useSettingsStore((s) => s.toggleSidebar);
   const toggleSecondaryPanel = useSettingsStore((s) => s.toggleSecondaryPanel);
   const agentPanelOpen = useSettingsStore((s) => s.agentPanelOpen);
@@ -406,8 +409,8 @@ export function ChatPanel() {
                   ? 'bg-error'
                   : 'bg-text-tertiary/30'}`} />
             <span className="text-text-tertiary">
-              {activeEnv !== 'local'
-                ? `${t('env.remoteMode')} · ${activeEnv}`
+              {runMode !== 'native'
+                ? `${t(`env.mode.${runMode}`)} · ${activeEnv}`
                 : activeProvider ? (activeProvider.name || 'Custom') : 'CLI'}
             </span>
           </div>
@@ -661,7 +664,8 @@ export function ChatPanel() {
           >
             {t('project.recheck')}
           </button>
-          <button
+          {/* 本机文件夹选择框只适用于本机项目，远程项目从侧栏重新输入路径 */}
+          {!isRemotePath(workingDirectory) && <button
             onClick={async () => {
               const selected = await open({ directory: true, multiple: false, title: t('project.selectFolder') });
               if (selected) useSettingsStore.getState().setWorkingDirectory(selected as string);
@@ -671,7 +675,7 @@ export function ChatPanel() {
               text-status-warning transition-smooth"
           >
             {t('project.reselect')}
-          </button>
+          </button>}
         </div>
       )}
 

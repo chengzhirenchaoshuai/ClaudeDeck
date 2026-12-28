@@ -14,7 +14,8 @@ import type { FontFamily } from './stores/settingsStore';
 import { useFileStore } from './stores/fileStore';
 import { useChatStore, useActiveTab } from './stores/chatStore';
 import { useProjectNoteStore } from './stores/projectNoteStore';
-import { useSessionStore } from './stores/sessionStore';
+import { findSessionInEnv, useSessionStore } from './stores/sessionStore';
+import { isInEnv } from './lib/run-env';
 import { useAgentStore } from './stores/agentStore';
 import { bridge, onFileChange, isRemotePath, setPermissionAnsweredHook } from './lib/tauri-bridge';
 import { disposableListen } from './lib/disposable-listen';
@@ -280,8 +281,9 @@ function App() {
         const { previousSessionId, selectedSessionId, sessions } = sessionState;
         if (!previousSessionId || previousSessionId === selectedSessionId) return;
         // Verify previous session still exists
-        const prevSession = sessions.find((s) => s.id === previousSessionId);
-        if (!prevSession) return;
+        const prevSession = findSessionInEnv(sessions, previousSessionId);
+        // 只在当前环境内切换：跳到别的环境的会话会让界面与实际运行位置不一致
+        if (!prevSession || !isInEnv(prevSession, useSettingsStore.getState().activeEnv)) return;
 
         // Save current session to cache
         if (selectedSessionId) {
@@ -358,8 +360,9 @@ function App() {
 
   // 启动时保证当前环境与工作目录一致（本地环境不应指向 ssh://，远程环境不应指向本机路径）
   useEffect(() => {
-    const { activeEnv, workingDirectory: dir, setWorkingDirectory } = useSettingsStore.getState();
-    if (isRemotePath(dir) !== (activeEnv !== 'local')) setWorkingDirectory('');
+    // setWorkingDirectory 会清空不属于当前环境的目录
+    const { workingDirectory: dir, setWorkingDirectory } = useSettingsStore.getState();
+    if (dir) setWorkingDirectory(dir);
   }, []);
 
   // Listen for file change events from the watcher

@@ -88,6 +88,7 @@ export default {
   'setup.ready': '一切就绪！',
   'setup.readyDesc': 'Claude Code CLI 已安装并登录，可以开始使用了。',
   'setup.start': '开始使用',
+  'setup.useHost': '只用容器或远程主机？添加主机，不必在本机安装',
   'setup.skip': '跳过',
   'setup.version': '版本',
   'setup.gitBashMissing': '需要安装 Git for Windows',

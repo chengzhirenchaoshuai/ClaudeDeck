@@ -1,4 +1,4 @@
-// 远程会话列表：替换远程部分、单台主机失败不影响其他主机、主机被删时退回本地、远端改名覆盖本地缓存；
+// 远程会话列表：替换远程部分、单台主机失败不影响其他主机、主机不在配置里时不擅自退回本机、远端改名覆盖本地缓存；
 // 以及改名、归档写回远端：只推改动项、推送失败记下待推、退出前与拉列表前补推。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -150,14 +150,14 @@ describe('fetchRemoteSessions', () => {
     expect(ids()).toEqual(['fresh']);
   });
 
-  it('当前所在的远程主机已被删除时退回本地模式', async () => {
+  it('当前所在的远程主机不在配置里时留在原环境，不擅自退回本机', async () => {
     useSettingsStore.setState({ activeEnv: 'deleted-host' });
     vi.spyOn(bridge, 'listRemoteHosts').mockResolvedValue([hostCfg('a')]);
     vi.spyOn(bridge, 'listRemoteSessions').mockResolvedValue([]);
 
     await useSessionStore.getState().fetchRemoteSessions();
 
-    expect(useSettingsStore.getState().activeEnv).toBe('local');
+    expect(useSettingsStore.getState().activeEnv).toBe('deleted-host');
   });
 
   it('远端保存的会话名为准，覆盖本地缓存里的同名会话并写回本机', async () => {

@@ -227,7 +227,7 @@ describe('launchTurn', () => {
     const spawning = new Map();
     const r = refs();
     const done = launchTurn({
-      tabId: TAB, text: '你好', rawInput: '你好', workingDirectory: 'F:/proj', selectedModel: 'claude-opus-5-5', t,
+      tabId: TAB, text: '你好', rawInput: '你好', workingDirectory: 'F:/proj', runEnv: 'local', selectedModel: 'claude-opus-5-5', t,
       spawning, ...r, handleStreamMessage: vi.fn(), handleStderrLine: vi.fn(), ...overrides,
     });
     return { done, spawning, ...r };

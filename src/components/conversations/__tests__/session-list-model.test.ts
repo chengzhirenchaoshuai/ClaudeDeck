@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionListItem } from '../../../lib/tauri-bridge';
-import { filterSessions, groupByProject, isTempProject, sessionSortTime } from '../session-list-model';
+import { filterSessions, groupByProject, isTempProject, sessionSortTime, sessionsOfProject } from '../session-list-model';
 
 function item(id: string, modifiedAt: number, lastPromptAt?: number, project = 'F:/proj'): SessionListItem {
   return { id, path: `${id}.jsonl`, project, projectDir: project, modifiedAt, lastPromptAt, preview: id };
@@ -32,6 +32,29 @@ describe('groupByProject', () => {
   it('项目之间也按最后发言时间排序', () => {
     const sessions = [item('a', 999, 10, 'F:/x'), item('b', 100, 100, 'F:/y')];
     expect(groupByProject(sessions, new Set()).map(([key]) => key)).toEqual(['F:/y', 'F:/x']);
+  });
+});
+
+describe('sessionsOfProject', () => {
+  const win = String.raw`C:\Users\me\proj`;
+  const other = String.raw`F:\work\proj`;
+  const sessions = [
+    item('home', 0, 0, win),
+    item('other', 0, 0, other),
+    { ...item('remote', 0, 0, 'ssh://gc/work/proj'), host: 'gc' },
+    { ...item('same-key', 0, 0, win), host: 'gc' },
+  ];
+  const ids = (key: string, env: string) => sessionsOfProject(sessions, key, env).map((s) => s.id);
+
+  it('只匹配同一个项目：主目录下的 proj 不会带上别处同名的 proj（删除整个项目时会误删）', () => {
+    expect(ids(String.raw`~\proj`, 'local')).toEqual(['home']);
+    expect(ids(other, 'local')).toEqual(['other']);
+  });
+
+  it('只匹配当前环境的会话', () => {
+    expect(ids(String.raw`~\proj`, 'gc')).toEqual(['same-key']);
+    expect(ids('ssh://gc/work/proj', 'gc')).toEqual(['remote']);
+    expect(ids('ssh://gc/work/proj', 'local')).toEqual([]);
   });
 });
 

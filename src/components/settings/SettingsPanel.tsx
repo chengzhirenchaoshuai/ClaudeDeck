@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { useSettingsStore, type SettingsTab } from '../../stores/settingsStore';
+import { LOCAL_ENV } from '../../lib/run-env';
+import { LocalOnlyNotice } from '../shared/LocalOnlyNotice';
 import { useUpdateStore } from '../../stores/updateStore';
 import { useT } from '../../lib/i18n';
 import { APP_NAME } from '../../lib/edition';
@@ -13,8 +15,6 @@ import { McpTab } from './McpTab';
 import { LocalModelsTab } from './LocalModelsTab';
 import { RemoteTab } from './RemoteTab';
 import { NetworkTab } from './NetworkTab';
-
-type SettingsTab = 'general' | 'interface' | 'provider' | 'network' | 'cli' | 'localModels' | 'mcp' | 'remote';
 
 const TAB_ICONS: Record<SettingsTab, React.ReactNode> = {
   general: (
@@ -82,10 +82,19 @@ const TAB_ITEMS: { id: SettingsTab; labelKey: string }[] = [
   { id: 'remote', labelKey: 'settings.tab.remote' },
 ];
 
+/** 只管本机 claude 的页：在容器 / 远程主机模式下排到最后，并在页首说明不影响当前环境 */
+const LOCAL_ONLY_TABS: SettingsTab[] = ['provider', 'cli', 'localModels', 'mcp'];
+
 export function SettingsPanel() {
   const t = useT();
   const toggleSettings = useSettingsStore((s) => s.toggleSettings);
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const activeTab = useSettingsStore((s) => s.settingsTab);
+  const setActiveTab = useSettingsStore((s) => s.setSettingsTab);
+  const isNative = useSettingsStore((s) => s.activeEnv === LOCAL_ENV);
+  const isLocalOnly = (id: SettingsTab) => LOCAL_ONLY_TABS.includes(id);
+  const tabGroups = isNative
+    ? [TAB_ITEMS]
+    : [TAB_ITEMS.filter((i) => !isLocalOnly(i.id)), TAB_ITEMS.filter((i) => isLocalOnly(i.id))];
 
   // Close on Escape
   useEffect(() => {
@@ -129,7 +138,13 @@ export function SettingsPanel() {
         <div className="flex flex-1 min-h-0">
           {/* Tab sidebar */}
           <nav className="w-[160px] border-r border-border-subtle px-2 py-4 space-y-1 flex-shrink-0">
-            {TAB_ITEMS.map((tab) => (
+            {tabGroups.map((items, group) => [
+              group > 0 && (
+                <div key="local-only" className="px-2.5 pt-4 pb-1 text-[11px] text-text-tertiary">
+                  {t('settings.localOnlyGroup')}
+                </div>
+              ),
+              ...items.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
@@ -146,12 +161,14 @@ export function SettingsPanel() {
                   <span className="ml-auto w-2 h-2 rounded-full bg-red-500 flex-shrink-0" />
                 )}
               </button>
-            ))}
+              )),
+            ])}
           </nav>
 
           {/* Content area */}
           {/* key 随页签变化：切换页签时内容区重新挂载，滚动位置回到顶部 */}
           <div key={activeTab} className="flex-1 overflow-y-auto px-8 py-6">
+            {!isNative && isLocalOnly(activeTab) && <LocalOnlyNotice className="mb-5" />}
             {activeTab === 'general' && <GeneralTab />}
             {activeTab === 'interface' && <InterfaceTab />}
             {activeTab === 'provider' && <ProviderTab />}
