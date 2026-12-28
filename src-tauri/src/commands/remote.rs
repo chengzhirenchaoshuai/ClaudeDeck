@@ -754,7 +754,7 @@ fn encode_powershell(linux: bool, script: &str) -> String {
 }
 
 /// 列出远端 CLI 会话的脚本：遍历 <配置目录>/projects/*/*.jsonl，读取前 100 行提取 cwd 与首条用户消息。
-/// 配置目录同样遵循远端的 CLAUDE_CONFIG_DIR。
+/// 配置目录同样遵循远端的 CLAUDE_CONFIG_DIR。读文件用大缓冲，原因见 `USAGE_SCRIPT`。
 const LIST_SESSIONS_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
@@ -773,7 +773,8 @@ if (Test-Path -LiteralPath $proj) {
     foreach ($f in Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File) {
       if ($hidden.ContainsKey($f.BaseName)) { continue }
       $cwd = ''; $prev = ''
-      foreach ($line in (Get-Content -LiteralPath $f.FullName -TotalCount 100 -Encoding UTF8)) {
+      try { $sr = New-Object IO.StreamReader((New-Object IO.FileStream($f.FullName, 'Open', 'Read', 'ReadWrite', 262144)), [Text.Encoding]::UTF8, $true, 262144) } catch { $sr = $null }
+      for ($n = 0; $sr -and $n -lt 100 -and $null -ne ($line = $sr.ReadLine()); $n++) {
         try { $j = $line | ConvertFrom-Json } catch { continue }
         if (-not $cwd -and $j.cwd) { $cwd = [string]$j.cwd }
         if (-not $prev -and -not $j.isMeta -and ($j.type -eq 'user' -or $j.type -eq 'human' -or $j.message.role -eq 'user')) {
@@ -783,6 +784,7 @@ if (Test-Path -LiteralPath $proj) {
         }
         if ($cwd -and $prev) { break }
       }
+      if ($sr) { $sr.Dispose() }
       if ($prev.Length -gt 120) { $prev = $prev.Substring(0, 120) }
       $ms = [int64](([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeMilliseconds())
       # 最后一条用户亲自发出的消息的时间（规则同本机 is_user_prompt），只看文件末尾 1MB，找不到为 0。
@@ -1244,6 +1246,8 @@ fn to_uri(host_id: &str, path: &str) -> String {
 /// 远端用量统计脚本：与本机 get_usage_stats 语义一致——
 /// 文件内同一消息保留 output 最大的一条，按修改时间从早到晚跨文件按消息 ID 去重，
 /// 按 (UTC 小时, 模型, 项目) 聚合后输出 JSON。只对包含 usage 的助手行做完整解析以节省时间。
+/// 读文件用 1MB 缓冲的 StreamReader，不用 ReadLines：会话目录在容器的挂载盘上时每次读取开销都很大，
+/// ReadLines 的小缓冲实测慢 7 倍多（126MB 的文件 6.7 秒对 0.9 秒）。
 const USAGE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
@@ -1275,7 +1279,8 @@ $rx1 = [regex]'"ephemeral_1h_input_tokens":(\d+)'
 foreach ($f in $files) {
   $cwd = ''
   $byId = @{}
-  foreach ($line in [System.IO.File]::ReadLines($f.Path)) {
+  try { $sr = New-Object IO.StreamReader((New-Object IO.FileStream($f.Path, 'Open', 'Read', 'ReadWrite', 1048576)), [Text.Encoding]::UTF8, $true, 1048576) } catch { continue }
+  while ($null -ne ($line = $sr.ReadLine())) {
     if (-not $cwd -and $line.Contains('"cwd":"')) {
       $m = [regex]::Match($line, '"cwd":"((?:[^"\\]|\\.)*)"')
       if ($m.Success) { $cwd = [regex]::Unescape($m.Groups[1].Value) }
@@ -1337,6 +1342,7 @@ foreach ($f in $files) {
       $byId[$id] = @($hour, $model, $in, $out, $cr, $c5, $c1)
     }
   }
+  $sr.Dispose()
   $project = if ($cwd) { $cwd } else { $f.Dir }
   foreach ($id in $byId.Keys) {
     if (-not $seen.Add($id)) { continue }
