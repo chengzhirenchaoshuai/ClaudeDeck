@@ -6,7 +6,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useProviderStore, type ApiProvider } from '../../stores/providerStore';
 import { displayProviderModelName, normalizeProviderModelName } from '../../lib/deepseek-models';
 import { resolveModelWithProvider } from '../../lib/api-provider';
-import { isRemotePath } from '../../lib/tauri-bridge';
+import { LOCAL_ENV } from '../../lib/run-env';
 import { providerSource, stdinSource } from '../../lib/cli-source';
 import { useCurrentSource } from '../../lib/current-source';
 import { getModelDisplayName } from './chatFormat';
@@ -85,7 +85,7 @@ export function ModelSelector({ disabled = false }: { disabled?: boolean }) {
   const t = useT();
   const selectedModel = useSettingsStore((s) => s.selectedModel);
   const setSelectedModel = useSettingsStore((s) => s.setSelectedModel);
-  const isRemote = useSettingsStore((s) => isRemotePath(s.workingDirectory));
+  const isRemote = useSettingsStore((s) => s.activeEnv !== LOCAL_ENV);
   const providers = useProviderStore((s) => s.providers);
   const activeProviderId = useProviderStore((s) => s.activeProviderId);
   const setActiveProvider = useProviderStore((s) => s.setActive);

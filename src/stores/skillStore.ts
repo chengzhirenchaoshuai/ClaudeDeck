@@ -1,6 +1,10 @@
 import { create } from 'zustand';
 import { bridge, SkillInfo } from '../lib/tauri-bridge';
 import { useSettingsStore } from './settingsStore';
+import { LOCAL_ENV } from '../lib/run-env';
+
+/** 只认最后一次读取的结果：远端读取慢，期间可能已切到别的环境 */
+let fetchSeq = 0;
 
 interface SkillState {
   skills: SkillInfo[];
@@ -37,12 +41,19 @@ export const useSkillStore = create<SkillState>()((set, get) => ({
   isSaving: false,
 
   fetchSkills: async (cwd?: string) => {
+    const seq = ++fetchSeq;
+    const { activeEnv, skillDirectories } = useSettingsStore.getState();
+    // 容器 / 远程主机里还没选目录时没有可读的技能；不带目录去读会列出本机的
+    if (!cwd && activeEnv !== LOCAL_ENV) {
+      set({ skills: [], isLoading: false });
+      return;
+    }
     set({ isLoading: true });
     try {
-      const skills = await bridge.listSkills(cwd, useSettingsStore.getState().skillDirectories);
-      set({ skills, isLoading: false });
+      const skills = await bridge.listSkills(cwd, skillDirectories);
+      if (seq === fetchSeq) set({ skills, isLoading: false });
     } catch {
-      set({ isLoading: false });
+      if (seq === fetchSeq) set({ isLoading: false });
     }
   },
 

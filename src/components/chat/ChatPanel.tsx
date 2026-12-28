@@ -9,9 +9,10 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { UsageChip } from '../usage/UsageChip';
 import { useFileStore } from '../../stores/fileStore';
 import { isLightboxImage, openChatFile } from '../shared/open-chat-file';
-import { toSessionFilePath } from '../../lib/remote';
+import { mountedLocalPath, remoteNativePath, toSessionFilePath } from '../../lib/remote';
 import { isRemotePath } from '../../lib/tauri-bridge';
-import { runModeOf } from '../../lib/run-env';
+import { warnsOnBypass } from '../../lib/run-env';
+import { RunModeBadge, useRunMode } from '../shared/RunModeBadge';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentPanel } from '../agents/AgentPanel';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -47,14 +48,17 @@ export function ChatPanel() {
   const activityStatus = useActiveTab((t) => t.activityStatus);
   const pendingUserMessages = useActiveTab((t) => t.pendingUserMessages);
   const sidebarOpen = useSettingsStore((s) => s.sidebarOpen);
-  const activeEnv = useSettingsStore((s) => s.activeEnv);
-  const runMode = useSessionStore((s) => runModeOf(activeEnv, s.remoteHosts));
+  const { mode: runMode } = useRunMode();
   const toggleSidebar = useSettingsStore((s) => s.toggleSidebar);
   const toggleSecondaryPanel = useSettingsStore((s) => s.toggleSecondaryPanel);
   const agentPanelOpen = useSettingsStore((s) => s.agentPanelOpen);
   const toggleAgentPanel = useSettingsStore((s) => s.toggleAgentPanel);
   const sessionMode = useSettingsStore((s) => s.sessionMode);
   const workingDirectory = useSettingsStore((s) => s.workingDirectory);
+  // 标题栏显示远端自己的路径；有目录映射时，悬停能看到对应的本机目录
+  const nativePath = remoteNativePath(workingDirectory);
+  useSessionStore((s) => s.remoteHosts); // 映射改了要重新计算
+  const localPath = mountedLocalPath(workingDirectory);
   // “缺失”只对当前工作目录有效：切换到别的目录（包括跳过加载的主目录 / 远程项目）时不会沿用旧的标记
   const directoryMissing = useFileStore((s) => s.directoryMissing && s.rootPath === workingDirectory);
   // 目录被判定为缺失时自动复查（立即、每 3 秒、窗口重新获得焦点时）：
@@ -381,8 +385,9 @@ export function ChatPanel() {
         )}
         <div className="flex flex-col justify-center min-w-0 gap-0.5">
         <div className="flex items-center">
-        {/* Integrated status: Agent + API route — 与下一行的路径左对齐 */}
+        {/* Integrated status: 运行模式 + Agent + API route — 与下一行的路径左对齐 */}
         <div className="relative flex items-center gap-3">
+          <RunModeBadge className="mr-1" />
           {/* Agent status — clickable dot + label → opens AgentPanel */}
           <button onClick={toggleAgentPanel}
             className={`flex items-center gap-1.5 -ml-1.5 px-1.5 py-0.5 rounded-lg
@@ -409,15 +414,14 @@ export function ChatPanel() {
                   ? 'bg-error'
                   : 'bg-text-tertiary/30'}`} />
             <span className="text-text-tertiary">
-              {runMode !== 'native'
-                ? `${t(`env.mode.${runMode}`)} · ${activeEnv}`
-                : activeProvider ? (activeProvider.name || 'Custom') : 'CLI'}
+              {/* 本机服务商只对直装有效 */}
+              {runMode === 'native' && activeProvider ? (activeProvider.name || 'Custom') : 'CLI'}
             </span>
           </div>
 
           {/* Current session mode indicator */}
           <div className={`flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded
-            ${sessionMode === 'bypass'
+            ${sessionMode === 'bypass' && warnsOnBypass(runMode)
               ? 'text-warning/80'
               : 'text-text-tertiary'}`}>
             <span>{t(`mode.${sessionMode}`)}</span>
@@ -444,9 +448,9 @@ export function ChatPanel() {
         </div>
         {/* 项目完整路径，单独一行 */}
         {workingDirectory && (
-          <div className="text-[10px] text-text-tertiary truncate max-w-[560px] pointer-events-none"
-            title={workingDirectory}>
-            {workingDirectory}
+          <div className="text-[10px] text-text-tertiary truncate max-w-[560px]"
+            title={localPath ? `${nativePath}\n${t('chat.localPath').replace('{path}', localPath)}` : nativePath}>
+            {nativePath}
           </div>
         )}
         </div>

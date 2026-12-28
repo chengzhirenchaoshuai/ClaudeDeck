@@ -8,6 +8,7 @@ import { APP_NAME } from '../../lib/edition';
 import { ChangelogModal } from '../shared/ChangelogModal';
 import { isPermissionError, isNetworkError } from './settingsUtils';
 import { GeneralTab } from './GeneralTab';
+import { SessionTab } from './SessionTab';
 import { InterfaceTab } from './InterfaceTab';
 import { ProviderTab } from './ProviderTab';
 import { CliTab } from './CliTab';
@@ -21,6 +22,12 @@ const TAB_ICONS: Record<SettingsTab, React.ReactNode> = {
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
       <circle cx="8" cy="8" r="3" />
       <path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.41 1.41M11.54 11.54l1.41 1.41M3.05 12.95l1.41-1.41M11.54 4.46l1.41-1.41" />
+    </svg>
+  ),
+  session: (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 3h11v8H7l-3 2.5V11H2.5z" />
+      <path d="M5.5 7h5" />
     </svg>
   ),
   interface: (
@@ -71,19 +78,17 @@ const TAB_ICONS: Record<SettingsTab, React.ReactNode> = {
   ),
 };
 
-const TAB_ITEMS: { id: SettingsTab; labelKey: string }[] = [
-  { id: 'general', labelKey: 'settings.tab.general' },
-  { id: 'interface', labelKey: 'settings.tab.interface' },
-  { id: 'provider', labelKey: 'settings.tab.provider' },
-  { id: 'network', labelKey: 'settings.tab.network' },
-  { id: 'cli', labelKey: 'settings.tab.cli' },
-  { id: 'localModels', labelKey: '本地模型' },
-  { id: 'mcp', labelKey: 'settings.tab.mcp' },
-  { id: 'remote', labelKey: 'settings.tab.remote' },
+/**
+ * 设置按作用范围分组：应用 = 所有环境共用；当前环境 = 每个环境各记各的；
+ * 仅本机 = 只管本机的 claude，在容器 / 远程主机模式下页首会说明不影响当前环境；主机 = 容器和远程主机的连接。
+ */
+const TAB_GROUPS: { id: 'app' | 'env' | 'local' | 'hosts'; tabs: SettingsTab[] }[] = [
+  { id: 'app', tabs: ['general', 'interface', 'network'] },
+  { id: 'env', tabs: ['session'] },
+  { id: 'local', tabs: ['provider', 'cli', 'localModels', 'mcp'] },
+  { id: 'hosts', tabs: ['remote'] },
 ];
-
-/** 只管本机 claude 的页：在容器 / 远程主机模式下排到最后，并在页首说明不影响当前环境 */
-const LOCAL_ONLY_TABS: SettingsTab[] = ['provider', 'cli', 'localModels', 'mcp'];
+const LOCAL_ONLY_TABS = TAB_GROUPS.find((g) => g.id === 'local')!.tabs;
 
 export function SettingsPanel() {
   const t = useT();
@@ -91,11 +96,6 @@ export function SettingsPanel() {
   const activeTab = useSettingsStore((s) => s.settingsTab);
   const setActiveTab = useSettingsStore((s) => s.setSettingsTab);
   const isNative = useSettingsStore((s) => s.activeEnv === LOCAL_ENV);
-  const isLocalOnly = (id: SettingsTab) => LOCAL_ONLY_TABS.includes(id);
-  const tabGroups = isNative
-    ? [TAB_ITEMS]
-    : [TAB_ITEMS.filter((i) => !isLocalOnly(i.id)), TAB_ITEMS.filter((i) => isLocalOnly(i.id))];
-
   // Close on Escape
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -137,39 +137,40 @@ export function SettingsPanel() {
         {/* Body: sidebar + content */}
         <div className="flex flex-1 min-h-0">
           {/* Tab sidebar */}
-          <nav className="w-[160px] border-r border-border-subtle px-2 py-4 space-y-1 flex-shrink-0">
-            {tabGroups.map((items, group) => [
-              group > 0 && (
-                <div key="local-only" className="px-2.5 pt-4 pb-1 text-[11px] text-text-tertiary">
-                  {t('settings.localOnlyGroup')}
+          <nav className="w-[160px] border-r border-border-subtle px-2 py-3 flex-shrink-0 overflow-y-auto">
+            {TAB_GROUPS.map((group) => (
+              <div key={group.id} className="pb-2">
+                <div className="px-2.5 pb-1 text-[11px] text-text-tertiary truncate">
+                  {t(`settings.group.${group.id}`)}
                 </div>
-              ),
-              ...items.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`w-full flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-[13px]
-                  font-medium transition-smooth text-left whitespace-nowrap
-                  ${activeTab === tab.id
-                    ? 'bg-accent/10 text-accent'
-                    : 'text-text-muted hover:bg-bg-secondary hover:text-text-primary'
-                  }`}
-              >
-                <span className="flex-shrink-0 opacity-70">{TAB_ICONS[tab.id]}</span>
-                {t(tab.labelKey)}
-                {tab.id === 'cli' && useSettingsStore.getState().cliUpdateAvailable && (
-                  <span className="ml-auto w-2 h-2 rounded-full bg-red-500 flex-shrink-0" />
-                )}
-              </button>
-              )),
-            ])}
+                {group.tabs.map((id) => (
+                  <button
+                    key={id}
+                    onClick={() => setActiveTab(id)}
+                    className={`w-full flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-[13px]
+                      font-medium transition-smooth text-left whitespace-nowrap
+                      ${activeTab === id
+                        ? 'bg-accent/10 text-accent'
+                        : 'text-text-muted hover:bg-bg-secondary hover:text-text-primary'
+                      }`}
+                  >
+                    <span className="flex-shrink-0 opacity-70">{TAB_ICONS[id]}</span>
+                    {t(`settings.tab.${id}`)}
+                    {id === 'cli' && useSettingsStore.getState().cliUpdateAvailable && (
+                      <span className="ml-auto w-2 h-2 rounded-full bg-red-500 flex-shrink-0" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            ))}
           </nav>
 
           {/* Content area */}
           {/* key 随页签变化：切换页签时内容区重新挂载，滚动位置回到顶部 */}
           <div key={activeTab} className="flex-1 overflow-y-auto px-8 py-6">
-            {!isNative && isLocalOnly(activeTab) && <LocalOnlyNotice className="mb-5" />}
+            {!isNative && LOCAL_ONLY_TABS.includes(activeTab) && <LocalOnlyNotice className="mb-5" />}
             {activeTab === 'general' && <GeneralTab />}
+            {activeTab === 'session' && <SessionTab />}
             {activeTab === 'interface' && <InterfaceTab />}
             {activeTab === 'provider' && <ProviderTab />}
             {activeTab === 'network' && <NetworkTab />}

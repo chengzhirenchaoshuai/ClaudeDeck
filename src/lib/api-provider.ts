@@ -1,6 +1,6 @@
 import { useProviderStore, type ApiProvider } from '../stores/providerStore';
 import { PROVIDER_PRESETS } from './provider-presets';
-import { isRemotePath } from './tauri-bridge';
+import { LOCAL_ENV } from './run-env';
 import { CLI_DEFAULT, MODEL_TIER_MAP as TIER_MAP, THINKING_LEVELS, useSettingsStore, type ModelId, type ThinkingLevel } from '../stores/settingsStore';
 import {
   DEEPSEEK_V4_FLASH,
@@ -10,12 +10,12 @@ import {
 } from './deepseek-models';
 
 /**
- * 参与模型 / 思考等级解析的本机服务商。远程项目（ssh://）返回 null：远端 claude 用的是
+ * 参与模型 / 思考等级解析的本机服务商。当前环境是容器 / 远程主机时返回 null：远端 claude 用的是
  * 远端自己的账户或服务商配置，本机服务商的模型映射与思考支持对它都不适用，
  * 远程会话直接使用选择器里的官方模型 ID。
  */
 function activeLocalProvider() {
-  if (isRemotePath(useSettingsStore.getState().workingDirectory)) return null;
+  if (useSettingsStore.getState().activeEnv !== LOCAL_ENV) return null;
   return useProviderStore.getState().getActive();
 }
 
@@ -138,20 +138,22 @@ export function resolveThinkingLevelForProvider(selectedModel: string, requested
 }
 
 /**
- * Stable fingerprint of the current API provider config.
- * Any provider config change invalidates the pre-warmed session.
+ * 进程启动条件的指纹：发送消息前与当前值比较，变了就要重启进程。
+ * 容器 / 远程主机上的进程不注入本机服务商，也不受本机的 MCP 开关影响，这两项不参与比较。
  */
 export function envFingerprint(): string {
+  const { activeEnv, enableMcp, followCli, promptSuggestions } = useSettingsStore.getState();
+  if (activeEnv !== LOCAL_ENV) return JSON.stringify({ env: activeEnv, followCli, promptSuggestions });
   const { activeProviderId, providers } = useProviderStore.getState();
   const provider = providers.find((p) => p.id === activeProviderId);
   return JSON.stringify({
     activeProviderId,
     updatedAt: provider?.updatedAt ?? 0,
     // MCP 开关只能在进程启动时决定，切换后旧进程需要重启
-    enableMcp: useSettingsStore.getState().enableMcp,
-    followCli: useSettingsStore.getState().followCli,
+    enableMcp,
+    followCli,
     // 提示建议也只能在进程启动时开启
-    promptSuggestions: useSettingsStore.getState().promptSuggestions,
+    promptSuggestions,
   });
 }
 

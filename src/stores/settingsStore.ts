@@ -7,7 +7,6 @@ import {
   normalizeProviderModelName,
 } from '../lib/deepseek-models';
 import { DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN, migrateLegacySkin, type SkinId } from '../lib/themes';
-import { isRemotePath } from '../lib/tauri-bridge';
 import { envOfPath, LOCAL_ENV } from '../lib/run-env';
 import { useProviderStore } from './providerStore';
 
@@ -40,10 +39,13 @@ export interface EnvPrefs {
   sessionMode: SessionMode;
   defaultModel: string;
   defaultThinkingLevel: ThinkingLevel;
+  followCli: boolean;
+  contextWindowMode: ContextWindowMode;
+  autoCompactThresholdTokens: number | null;
   /** 离开这个环境的时间，切到「容器 / 远程主机」模式时进入最近用过的那台 */
   leftAt: number;
 }
-export type SettingsTab = 'general' | 'interface' | 'provider' | 'network' | 'cli' | 'localModels' | 'mcp' | 'remote';
+export type SettingsTab = 'general' | 'session' | 'interface' | 'provider' | 'network' | 'cli' | 'localModels' | 'mcp' | 'remote';
 export type FontFamily = 'system' | 'microsoft' | 'sourceHan' | 'lxgw' | 'mono';
 /** CLI permission mode for the SDK control protocol */
 export type CliPermissionMode = 'acceptEdits' | 'default' | 'plan' | 'auto' | 'bypassPermissions';
@@ -483,10 +485,14 @@ export const useSettingsStore = create<SettingsState>()(
       setActiveEnv: (env, lastSessionId = null) =>
         set((state) => {
           if (state.activeEnv === env) return {};
-          const { workingDirectory, selectedModel, thinkingLevel, sessionMode, defaultModel, defaultThinkingLevel } = state;
+          const {
+            workingDirectory, selectedModel, thinkingLevel, sessionMode, defaultModel, defaultThinkingLevel,
+            followCli, contextWindowMode, autoCompactThresholdTokens,
+          } = state;
           const left: EnvPrefs = {
             workingDirectory, lastSessionId, selectedModel, thinkingLevel, sessionMode,
-            defaultModel, defaultThinkingLevel, leftAt: Date.now(),
+            defaultModel, defaultThinkingLevel, followCli, contextWindowMode, autoCompactThresholdTokens,
+            leftAt: Date.now(),
           };
           const next: EnvPrefs = state.envPrefs[env] ?? {
             ...left,
@@ -500,9 +506,12 @@ export const useSettingsStore = create<SettingsState>()(
             workingDirectory: envOfPath(next.workingDirectory) === env ? next.workingDirectory : '',
             defaultModel: next.defaultModel,
             defaultThinkingLevel: next.defaultThinkingLevel,
+            followCli: next.followCli,
+            contextWindowMode: next.contextWindowMode,
+            autoCompactThresholdTokens: next.autoCompactThresholdTokens,
             // 跟随 CLI 时模型按会话记忆，没有打开会话就用默认值（与 chatStore 里的订阅一致）
-            selectedModel: state.followCli ? next.defaultModel : next.selectedModel,
-            thinkingLevel: state.followCli ? next.defaultThinkingLevel : next.thinkingLevel,
+            selectedModel: next.followCli ? next.defaultModel : next.selectedModel,
+            thinkingLevel: next.followCli ? next.defaultThinkingLevel : next.thinkingLevel,
             sessionMode: next.sessionMode,
           };
         }),
@@ -660,7 +669,7 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'tokenicode-settings',
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 32,
+      version: 33,
       migrate: (persistedState: unknown, version: number) => {
         const persisted = persistedState as Record<string, unknown>;
         if (version === 0) {
@@ -817,6 +826,14 @@ export const useSettingsStore = create<SettingsState>()(
           // 新增：工作目录、模型、权限模式等按环境分开记。现有的值算当前环境的，其他环境第一次进入时再建
           persisted.envPrefs = {};
         }
+        if (version < 33) {
+          // 「跟随 CLI」、1M 上下文、自动压缩阈值改为按环境分开记：已有的环境先沿用原来的全局值
+          const { followCli = true, contextWindowMode = 'default', autoCompactThresholdTokens = null } = persisted;
+          persisted.envPrefs = Object.fromEntries(
+            Object.entries((persisted.envPrefs ?? {}) as Record<string, object>)
+              .map(([env, prefs]) => [env, { followCli, contextWindowMode, autoCompactThresholdTokens, ...prefs }]),
+          );
+        }
         return persisted;
       },
       partialize: (state) => ({
@@ -904,10 +921,10 @@ export function isLargeContextMode(model?: string, mode?: ContextWindowMode): bo
 /**
  * 当前启用的本机服务商在额外环境变量里声明的上下文窗口（CLAUDE_CODE_MAX_CONTEXT_TOKENS，
  * 和交给 CLI 的是同一个值）。本地模型等窗口远小于 200K 的服务商靠它把用量条、自动压缩阈值算对。
- * 远程项目不用本机服务商，返回 undefined。
+ * 容器 / 远程主机不用本机服务商，返回 undefined。
  */
 export function providerDeclaredContextWindow(): number | undefined {
-  if (isRemotePath(useSettingsStore.getState().workingDirectory)) return undefined;
+  if (useSettingsStore.getState().activeEnv !== LOCAL_ENV) return undefined;
   const raw = useProviderStore.getState().getActive()?.extra_env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
   const n = raw ? Number.parseInt(raw, 10) : NaN;
   return Number.isFinite(n) && n > 0 ? n : undefined;

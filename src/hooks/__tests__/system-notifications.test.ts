@@ -64,6 +64,17 @@ describe('startSystemNotifications', () => {
     expect(send).toHaveBeenCalledWith('修复登录 bug', '已经修好了');
   });
 
+  it('容器 / 远程主机的会话在标题里写明在哪里', () => {
+    useSessionStore.setState((s) => ({
+      sessions: s.sessions.map((x) => ({ ...x, host: 'gc' })),
+      remoteHosts: [{ id: 'gc', destination: 'gc', kind: 'container' }],
+    }));
+    finishWithReply('好了');
+    vi.advanceTimersByTime(1000);
+    expect(send).toHaveBeenCalledWith('[容器 · gc] 修复登录 bug', '好了');
+    useSessionStore.setState({ remoteHosts: [] });
+  });
+
   it('会话改过名时用改后的名字', () => {
     useSessionStore.setState({ customPreviews: { [TAB]: '我起的名字' } });
     finishWithReply('好了');

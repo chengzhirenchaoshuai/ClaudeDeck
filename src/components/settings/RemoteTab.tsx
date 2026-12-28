@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { bridge } from '../../lib/tauri-bridge';
 import { getHomeDirOnce } from '../../lib/home-dir';
 import type {
@@ -12,6 +12,7 @@ import { useRateLimitsStore } from '../../stores/rateLimitsStore';
 import { hostSource } from '../../lib/cli-source';
 import { LOCAL_ENV, startRemoteProject, switchEnv } from '../../lib/remote';
 import { runModeOf, type HostKind } from '../../lib/run-env';
+import { confirmRemoteDir } from '../../lib/remote-dir';
 import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
 import { showToast } from '../shared/Toast';
@@ -252,25 +253,10 @@ export function RemoteTab() {
     if (!path) return;
     setCheckingDir(hostId);
     setDirErrors((prev) => { const next = { ...prev }; delete next[hostId]; return next; });
-    const fail = (msg: string) => setDirErrors((prev) => ({ ...prev, [hostId]: msg }));
     try {
-      let status: Awaited<ReturnType<typeof bridge.remoteDir>> | null = null;
-      try {
-        status = await bridge.remoteDir(hostId, path, false);
-      } catch (e) {
-        const go = await ask(t('remote.dir.checkFailed').replace('{error}', String(e)), { kind: 'warning' });
-        if (!go) return fail(String(e));
-      }
-      if (status === 'file') return fail(t('remote.dir.isFile'));
-      if (status === 'missing') {
-        if (!(await ask(t('remote.dir.createConfirm').replace('{path}', path)))) return;
-        try {
-          await bridge.remoteDir(hostId, path, true);
-        } catch (e) {
-          return fail(String(e));
-        }
-      }
-      useSettingsStore.getState().addRecentRemotePath(hostId, path);
+      const failed = await confirmRemoteDir(hostId, path);
+      if (failed) setDirErrors((prev) => ({ ...prev, [hostId]: failed }));
+      if (failed !== null) return;
       startRemoteDraft(hostId, path);
     } finally {
       setCheckingDir(null);

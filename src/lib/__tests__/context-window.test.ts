@@ -59,8 +59,9 @@ describe('resolveSessionContextWindow', () => {
     });
 
     it('远程项目不用本机服务商的声明', () => {
-      useSettingsStore.setState({ workingDirectory: 'ssh://host/srv/app' });
+      useSettingsStore.setState({ activeEnv: 'host' });
       expect(getContextWindowForModel('qwen4', 'default')).toBe(200_000);
+      useSettingsStore.setState({ activeEnv: 'local' });
     });
 
     it('没声明或值无效时按原规则', () => {

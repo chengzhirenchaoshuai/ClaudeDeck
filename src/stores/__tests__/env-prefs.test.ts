@@ -71,6 +71,31 @@ describe('按环境保存设置', () => {
     expect(settings()).toMatchObject({ defaultModel: 'claude-haiku-5-5', selectedModel: 'claude-haiku-5-5' });
   });
 
+  it('跟随 CLI、1M 上下文、压缩阈值各环境各记各的', () => {
+    useSettingsStore.setState({ followCli: false, contextWindowMode: 'default', autoCompactThresholdTokens: 400_000 });
+    switchEnv('gc');
+    // 第一次进入沿用当前值，之后互不影响
+    expect(settings()).toMatchObject({ followCli: false, contextWindowMode: 'default', autoCompactThresholdTokens: 400_000 });
+    useSettingsStore.setState({ followCli: true, contextWindowMode: 'large1m', autoCompactThresholdTokens: null });
+    switchEnv('local');
+    expect(settings()).toMatchObject({ followCli: false, contextWindowMode: 'default', autoCompactThresholdTokens: 400_000 });
+    switchEnv('gc');
+    expect(settings()).toMatchObject({ followCli: true, contextWindowMode: 'large1m', autoCompactThresholdTokens: null });
+  });
+
+  it('从 version 32 升级：已有环境补上原来的全局值，其余不变', async () => {
+    const { migrate } = useSettingsStore.persist.getOptions();
+    const migrated = await migrate!({
+      followCli: false, contextWindowMode: 'large1m', autoCompactThresholdTokens: 800_000,
+      envPrefs: { gc: { sessionMode: 'bypass', workingDirectory: 'ssh://gc/w' } },
+    }, 32) as unknown as { followCli: boolean; envPrefs: Record<string, object> };
+    expect(migrated.followCli).toBe(false);
+    expect(migrated.envPrefs.gc).toEqual({
+      sessionMode: 'bypass', workingDirectory: 'ssh://gc/w',
+      followCli: false, contextWindowMode: 'large1m', autoCompactThresholdTokens: 800_000,
+    });
+  });
+
   it('切换环境换了权限模式，不会发给上一个环境里还在运行的进程', () => {
     const setMode = vi.spyOn(bridge, 'setPermissionMode').mockResolvedValue(undefined);
     useChatStore.getState().ensureTab('local-1');

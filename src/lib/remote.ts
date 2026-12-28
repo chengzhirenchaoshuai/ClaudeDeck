@@ -49,11 +49,16 @@ export function isLinuxHost(hostId: string | undefined): boolean {
  * 文件面板可以新建、重命名、删除、编辑。本机目录是否真的存在由后端再查，不在时写操作会报错。
  */
 export function isMountedRemotePath(uri: string | null | undefined): boolean {
+  return mountedLocalPath(uri) !== null;
+}
+
+/** 远程路径按目录映射对应的本机路径；不在映射里（或本机目录在别的电脑上）返回 null */
+export function mountedLocalPath(uri: string | null | undefined): string | null {
   const hostId = uri ? remoteHostOf(uri) : undefined;
-  if (!hostId) return false;
+  if (!hostId) return null;
   const host = useSessionStore.getState().remoteHosts.find((h) => h.id === hostId);
-  if (!host?.mounts?.length) return false;
-  return remoteToLocal(host.mounts, remoteNativePath(uri!), host.platform === 'linux') !== null;
+  if (!host?.mounts?.length) return null;
+  return remoteToLocal(host.mounts, remoteNativePath(uri!), host.platform === 'linux');
 }
 
 /**

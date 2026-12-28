@@ -21,6 +21,17 @@ export function runModeOf(env: string, hosts: HostLike[]): RunMode {
   return hosts.find((h) => h.id === env)?.kind === 'container' ? 'container' : 'remote';
 }
 
+/** 环境在界面上的名称：「直装」「容器 · goldcage」 */
+export function envLabel(env: string, hosts: HostLike[], t: (key: string) => string): string {
+  const name = t(`env.mode.${runModeOf(env, hosts)}`);
+  return env === LOCAL_ENV ? name : `${name} · ${env}`;
+}
+
+/** 「全自动」要不要用警示色：容器里出错只影响容器和挂进去的目录，直装和远程主机会直接动到整台电脑 */
+export function warnsOnBypass(mode: RunMode): boolean {
+  return mode !== 'container';
+}
+
 /** 切到某个模式时进入哪个环境：同类主机里最近用过的，没用过就取第一台；没有这类主机返回 null */
 export function envForMode(
   mode: RunMode,

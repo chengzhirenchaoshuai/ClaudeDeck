@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { costOf, localDayKey, priceFor, summarize, type UsageRow } from '../usage';
+import { costOf, localDayKey, priceFor, rowsOfEnv, summarize, type UsageRow } from '../usage';
 
 /** 构造“本地时间 y-m-d h 点”对应的 UTC 小时串，使测试与运行环境的时区无关 */
 function hourAt(y: number, m: number, d: number, h: number): string {
@@ -12,6 +12,23 @@ const row = (hour: string, over: Partial<UsageRow> = {}): UsageRow => ({
 });
 
 describe('usage', () => {
+  it('按环境取用量：各算各的，没读到时为 null，共用会话目录的主机用本机数据', () => {
+    const local = [row('2026-09-21T00')];
+    const far = [row('2026-09-21T01', { host: 'gc' })];
+    const stats = { rows: local, sessionCount: 1 };
+    const remote = {
+      gc: { rows: far, sameAsLocal: false, fetchedAt: 1 },
+      same: { rows: far, sameAsLocal: true, fetchedAt: 1 },
+      loading: { rows: [], sameAsLocal: false, fetchedAt: 0 },
+    };
+    expect(rowsOfEnv('local', stats, remote)).toBe(local);
+    expect(rowsOfEnv('gc', stats, remote)).toBe(far);
+    expect(rowsOfEnv('same', stats, remote)).toBe(local);
+    expect(rowsOfEnv('loading', stats, remote)).toBeNull();
+    expect(rowsOfEnv('unknown', stats, remote)).toBeNull();
+    expect(rowsOfEnv('local', null, remote)).toBeNull();
+  });
+
   it('按本地时区归日', () => {
     expect(localDayKey(hourAt(2026, 9, 21, 0))).toBe('2026-09-21');
     expect(localDayKey(hourAt(2026, 9, 21, 23))).toBe('2026-09-21');

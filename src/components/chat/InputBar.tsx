@@ -11,6 +11,7 @@ import { useStreamProcessor } from '../../hooks/useStreamProcessor';
 import { useSessionStore } from '../../stores/sessionStore';
 import { showToast } from '../shared/Toast';
 import { useT } from '../../lib/i18n';
+import { useRunMode } from '../shared/RunModeBadge';
 import { SlashCommandPopover } from './SlashCommandPopover';
 import { useCommandStore } from '../../stores/commandStore';
 import { ContextMeter } from './UsageMeters';
@@ -36,6 +37,7 @@ import { isSessionLocked, useIsRewinding, useIsSessionLocked } from '../../lib/r
 
 export function InputBar() {
   const t = useT();
+  const runMode = useRunMode();
   const selectedSessionId = useSessionStore((s) => s.selectedSessionId);
   const inputDraft = useActiveTab((t) => t.inputDraft);
   const setInputDraftStore = useChatStore((s) => s.setInputDraft);
@@ -508,7 +510,9 @@ export function InputBar() {
                 ? t('input.prefixPlaceholder')
                 : isRunning
                   ? t('input.followUp')
-                  : t('input.placeholder')}
+                  : runMode.mode === 'native'
+                  ? t('input.placeholder')
+                  : t(`input.placeholder.${runMode.mode}`).replace('{host}', runMode.env)}
               className="flex-1 bg-transparent text-sm text-text-primary
                 placeholder:text-text-tertiary resize-none outline-none
                 leading-normal overflow-y-auto min-w-0 py-0.5"

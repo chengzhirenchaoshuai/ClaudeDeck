@@ -6,6 +6,8 @@ import { useFileStore } from '../../stores/fileStore';
 import { useCommandStore } from '../../stores/commandStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { bridge } from '../../lib/tauri-bridge';
+import { LOCAL_ENV } from '../../lib/run-env';
+import { useRunMode } from '../shared/RunModeBadge';
 import { useT } from '../../lib/i18n';
 import type { SkillInfo, SkillTranslation, SkillTranslationConfig } from '../../lib/tauri-bridge';
 
@@ -62,6 +64,9 @@ export function SkillsPanel() {
   const skillDirectories = useSettingsStore((s) => s.skillDirectories);
   const addSkillDirectory = useSettingsStore((s) => s.addSkillDirectory);
   const removeSkillDirectory = useSettingsStore((s) => s.removeSkillDirectory);
+  // 容器 / 远程主机上的技能只读：不显示添加目录、启用开关、编辑、复制、删除
+  const { env, label: envName } = useRunMode();
+  const readOnly = env !== LOCAL_ENV;
   const selectFile = useFileStore((s) => s.selectFile);
   const selectedFile = useFileStore((s) => s.selectedFile);
 
@@ -320,7 +325,7 @@ export function SkillsPanel() {
           </span>
         </div>
         <div className="flex items-center gap-1">
-          <button
+          {!readOnly && <button
             onClick={handleAddSkillDirectory}
             className="p-1.5 rounded-lg hover:bg-bg-secondary text-text-tertiary transition-smooth"
             title={t('skills.addDirectory')}
@@ -330,7 +335,7 @@ export function SkillsPanel() {
               <path d="M2 4.5h4l1.2 1.5H14v7H2z" />
               <path d="M8 8v4M6 10h4" />
             </svg>
-          </button>
+          </button>}
           <button
             onClick={handleToggleTranslations}
             disabled={isTranslating}
@@ -373,7 +378,13 @@ export function SkillsPanel() {
         </div>
       </div>
 
-      {skillDirectories.length > 0 && (
+      {readOnly && (
+        <div className="px-3 py-2 border-b border-border-subtle text-[11px] leading-relaxed text-text-tertiary">
+          {t('skills.remoteReadonly').replace('{env}', envName)}
+        </div>
+      )}
+
+      {!readOnly && skillDirectories.length > 0 && (
         <div className="px-3 py-2 border-b border-border-subtle flex flex-wrap gap-1">
           {skillDirectories.map((path) => (
             <span key={path} title={path}
@@ -520,7 +531,7 @@ export function SkillsPanel() {
               <path d="M16 4L4 10l12 6 12-6L16 4zM4 22l12 6 12-6M4 16l12 6 12-6" />
             </svg>
             <p className="text-xs text-text-tertiary leading-relaxed">
-              {searchQuery ? 'No matching skills' : t('skills.empty')}
+              {searchQuery ? 'No matching skills' : t(readOnly ? 'skills.emptyRemote' : 'skills.empty')}
             </p>
           </div>
         ) : (
@@ -532,7 +543,7 @@ export function SkillsPanel() {
                 selectedFile={selectedFile}
                 onSelect={handleSelect}
                 onOpenMenu={handleOpenMenu}
-                onToggleEnabled={toggleEnabled}
+                onToggleEnabled={readOnly ? undefined : toggleEnabled}
                 showTranslations={showTranslations}
                 translations={translations}
                 t={t}
@@ -545,7 +556,7 @@ export function SkillsPanel() {
                 selectedFile={selectedFile}
                 onSelect={handleSelect}
                 onOpenMenu={handleOpenMenu}
-                onToggleEnabled={toggleEnabled}
+                onToggleEnabled={readOnly ? undefined : toggleEnabled}
                 showTranslations={showTranslations}
                 translations={translations}
                 t={t}
@@ -578,6 +589,7 @@ export function SkillsPanel() {
             {t('skills.useInInput')}
           </button>
 
+          {!readOnly && (<>
           {/* Edit */}
           <button
             onClick={() => handleEdit(contextMenu.skill)}
@@ -637,6 +649,7 @@ export function SkillsPanel() {
             </svg>
             {t('skills.delete')}
           </button>
+          </>)}
         </div>,
         document.body
       )}
@@ -661,7 +674,8 @@ function SkillGroup({
   selectedFile: string | null;
   onSelect: (skill: SkillInfo) => void;
   onOpenMenu: (e: React.MouseEvent, skill: SkillInfo) => void;
-  onToggleEnabled: (skill: SkillInfo) => void;
+  /** 不传表示只读，不显示开关 */
+  onToggleEnabled?: (skill: SkillInfo) => void;
   showTranslations: boolean;
   translations: TranslationMap;
   t: (key: string) => string;
@@ -721,7 +735,8 @@ function SkillCard({
   isSelected: boolean;
   onSelect: (skill: SkillInfo) => void;
   onOpenMenu: (e: React.MouseEvent, skill: SkillInfo) => void;
-  onToggleEnabled: (skill: SkillInfo) => void;
+  /** 不传表示只读，不显示开关 */
+  onToggleEnabled?: (skill: SkillInfo) => void;
   showTranslations: boolean;
   translations: TranslationMap;
   t: (key: string) => string;
@@ -762,7 +777,7 @@ function SkillCard({
         </span>
 
         {/* Toggle switch */}
-        <button
+        {onToggleEnabled && <button
           onClick={(e) => { e.stopPropagation(); onToggleEnabled(skill); }}
           className="flex-shrink-0 ml-1"
           title={isDisabled ? t('skills.enable') : t('skills.disable')}
@@ -772,7 +787,7 @@ function SkillCard({
             <div className={`absolute top-0.5 w-2.5 h-2.5 rounded-full bg-white shadow-sm
               transition-transform ${isDisabled ? 'left-0.5' : 'left-[11px]'}`} />
           </div>
-        </button>
+        </button>}
 
         {/* "..." menu button */}
         <button

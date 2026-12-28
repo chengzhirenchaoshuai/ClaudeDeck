@@ -25,6 +25,7 @@ import { startReconnect } from './hooks/stream/reconnect';
 import { requestQuit } from './lib/app-quit';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useWindowTitle } from './hooks/useWindowTitle';
 import { useTaskbarBadge } from './hooks/useTaskbarBadge';
 import { useAutoUpdateCheck } from './hooks/useAutoUpdateCheck';
 import { useUnreadSessions } from './hooks/useUnreadSessions';
@@ -155,6 +156,7 @@ function App() {
   }, [t]);
 
   // 应用不在最前时，会话结束会在任务栏图标上显示数字提醒
+  useWindowTitle();
   useTaskbarBadge();
 
   // 会话结束时不在该会话窗口，则标记为未读

@@ -3,6 +3,8 @@ import { useSettingsStore, type SessionMode } from '../../stores/settingsStore';
 import { useChatStore, generateMessageId } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useT } from '../../lib/i18n';
+import { warnsOnBypass } from '../../lib/run-env';
+import { useRunMode } from '../shared/RunModeBadge';
 
 const MODES: { id: SessionMode; labelKey: string; icon: ReactNode }[] = [
   {
@@ -77,7 +79,8 @@ export function ModeSelector({ disabled = false }: { disabled?: boolean }) {
   }, [open]);
 
   const current = MODES.find((m) => m.id === sessionMode) || MODES[0];
-  const isBypass = sessionMode === 'bypass';
+  const warnBypass = warnsOnBypass(useRunMode().mode);
+  const isBypass = sessionMode === 'bypass' && warnBypass;
 
   const MODE_FEEDBACK: Record<SessionMode, { i18nKey: string; icon: string }> = {
     code: { i18nKey: 'cmd.switchedToCode', icon: '⚡' },
@@ -140,7 +143,7 @@ export function ModeSelector({ disabled = false }: { disabled?: boolean }) {
                 className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs
                   transition-smooth cursor-pointer
                   ${isActive
-                    ? mode.id === 'bypass'
+                    ? mode.id === 'bypass' && warnBypass
                       ? 'bg-warning/10 text-warning font-medium'
                       : 'bg-accent/10 text-accent font-medium'
                     : 'text-text-muted hover:text-text-primary hover:bg-bg-secondary'

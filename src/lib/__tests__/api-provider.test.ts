@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { resolveModelForProvider, resolveModelWithProvider, resolveThinkingLevelForProvider, thinkingOptions } from '../api-provider';
+import { envFingerprint, resolveModelForProvider, resolveModelWithProvider, resolveThinkingLevelForProvider, thinkingOptions } from '../api-provider';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useProviderStore } from '../../stores/providerStore';
 
@@ -86,10 +86,34 @@ describe('provider model resolution', () => {
 
     it('远程项目不受本机服务商影响', () => {
       use('https://api.deepseek.com/anthropic', 'deepseek');
-      useSettingsStore.setState({ workingDirectory: 'ssh://gc/workspace/p' });
+      useSettingsStore.setState({ activeEnv: 'gc', workingDirectory: '' });
       expect(thinkingOptions('claude-opus-5-5')).toMatchObject({ note: null, viaProvider: false });
       expect(resolveThinkingLevelForProvider('claude-opus-5-5', 'medium')).toBe('medium');
-      useSettingsStore.setState({ workingDirectory: '' });
+      useSettingsStore.setState({ activeEnv: 'local' });
     });
+  });
+
+  it('换本机服务商、切 MCP 开关只让直装的进程过期', () => {
+    const provider = (updatedAt: number) => useProviderStore.setState({
+      activeProviderId: 'p',
+      providers: [{ id: 'p', name: 'P', baseUrl: '', apiFormat: 'anthropic', modelMappings: [], createdAt: 1, updatedAt }],
+    });
+    const changedBy = (env: string, change: () => void) => {
+      useSettingsStore.setState({ activeEnv: env, enableMcp: false, followCli: true });
+      provider(1);
+      const before = envFingerprint();
+      change();
+      const changed = envFingerprint() !== before;
+      useSettingsStore.setState({ activeEnv: 'local', enableMcp: false, followCli: true });
+      return changed;
+    };
+    const mcp = () => useSettingsStore.setState({ enableMcp: true });
+    const follow = () => useSettingsStore.setState({ followCli: false });
+    expect(changedBy('local', () => provider(2))).toBe(true);
+    expect(changedBy('local', mcp)).toBe(true);
+    expect(changedBy('gc', () => provider(2))).toBe(false);
+    expect(changedBy('gc', mcp)).toBe(false);
+    // 「跟随 CLI」对两边都生效
+    expect(changedBy('gc', follow)).toBe(true);
   });
 });

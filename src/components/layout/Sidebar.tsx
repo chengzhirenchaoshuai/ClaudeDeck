@@ -23,7 +23,8 @@ export function Sidebar() {
   // 设置按钮上的提示点：CLI 有新版本显示红点，应用有新版本（尚未开始下载）显示绿点。
   // 打开设置后记为已看过，同一版本不再提示，出现更新的版本时再亮
   const appUpdateVersion = useUpdateStore((s) => (s.phase === 'available' ? s.version : ''));
-  const cliLatestVersion = useSettingsStore((s) => (s.cliUpdateAvailable ? s.cliLatestVersion || 'unknown' : ''));
+  // CLI 更新只针对本机，在容器 / 远程主机模式下不提示，也不记为已看过
+  const cliLatestVersion = useSettingsStore((s) => (s.activeEnv === LOCAL_ENV && s.cliUpdateAvailable ? s.cliLatestVersion || 'unknown' : ''));
   const seenCliUpdate = useSettingsStore((s) => s.seenCliUpdate);
   const seenAppUpdate = useSettingsStore((s) => s.seenAppUpdate);
   const settingsOpen = useSettingsStore((s) => s.settingsOpen);
@@ -89,7 +90,7 @@ export function Sidebar() {
             <button
               onClick={() => toggleUsage('activity')}
               className="rounded-lg focus:outline-none focus:ring-2 focus:ring-accent/40"
-              title="活动记录"
+              title={t('usage.tabActivity')}
             >
               <img src="/app-icon.png" alt="" className="w-8 h-8" />
             </button>

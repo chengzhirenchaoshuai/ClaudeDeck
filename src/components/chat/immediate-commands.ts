@@ -5,10 +5,12 @@ import { useSettingsStore, MODEL_OPTIONS } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useCommandStore } from '../../stores/commandStore';
 import { useProviderStore } from '../../stores/providerStore';
+import { save } from '@tauri-apps/plugin-dialog';
 import { bridge, isRemotePath } from '../../lib/tauri-bridge';
 import { displayProviderModelName } from '../../lib/deepseek-models';
 import { getContextUsedTokens } from '../../lib/context-usage';
 import { buildCompactCommand } from '../../lib/compact-command';
+import { LOCAL_ENV } from '../../lib/run-env';
 import { t } from '../../lib/i18n';
 
 /** 可用 --resume 续接的 CLI 会话 ID（desk_ 开头的是进程启动前的临时 ID） */
@@ -82,7 +84,7 @@ export async function executeImmediateCommand(
 
     case 'login':
       // 远程项目的 CLI 在远端，本机登录对它无效
-      if (isRemotePath(useSettingsStore.getState().workingDirectory)) {
+      if (useSettingsStore.getState().activeEnv !== LOCAL_ENV) {
         feedback('error', t('cmd.loginRemote'));
         return;
       }
@@ -122,7 +124,7 @@ export async function executeImmediateCommand(
     case 'usage': {
       const meta = getActiveTabState().sessionMeta;
       // 远程会话用远端自己的账号或配置，与本机选的服务商无关
-      const isOfficialProvider = isRemotePath(useSettingsStore.getState().workingDirectory)
+      const isOfficialProvider = useSettingsStore.getState().activeEnv !== LOCAL_ENV
         || useProviderStore.getState().activeProviderId === null;
 
       if (isOfficialProvider) {
@@ -214,7 +216,11 @@ export async function executeImmediateCommand(
         feedback('error', t('cmd.exportNoPath'));
         return;
       }
-      const outputPath = args || sessionPath.replace(/\.jsonl$/, '.md');
+      // 远程会话的记录在远端，推不出本机的保存位置，让用户选
+      const outputPath = args || (isRemotePath(sessionPath)
+        ? await save({ defaultPath: `${session.id}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }] })
+        : sessionPath.replace(/\.jsonl$/, '.md'));
+      if (!outputPath) return;
       await bridge.exportSessionMarkdown(sessionPath, outputPath);
       feedback('action', `${t('export.success')} ${outputPath}`);
       return;

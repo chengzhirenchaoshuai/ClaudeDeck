@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUsageStore, activeProviderSupportsBalance } from '../../stores/usageStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { LOCAL_ENV } from '../../lib/run-env';
 import { useT } from '../../lib/i18n';
 import { displayProviderModelName } from '../../lib/deepseek-models';
 import { ActivityTab } from './ActivityTab';
@@ -158,8 +159,8 @@ export function UsageModal() {
   const { stats, remote, loading, error, balance, balanceError, balanceLoading, refresh, refreshBalance, refreshRemote, refreshAllRemote } = useUsageStore();
   const remoteHosts = useSessionStore((s) => s.remoteHosts);
   const [period, setPeriod] = useState<UsagePeriod>('today');
-  // 数据来源：全部 / 仅本机 / 某台远程主机
-  const [source, setSource] = useState<string>('all');
+  // 数据来源：全部 / 仅本机 / 某台远程主机；打开时先看当前环境的
+  const [source, setSource] = useState<string>(() => useSettingsStore.getState().activeEnv);
 
   useEffect(() => {
     void refresh(true);
@@ -183,7 +184,8 @@ export function UsageModal() {
   }, [stats, remote, source]);
   const summary = useMemo(() => (rows ? summarize(rows, period, custom) : null), [rows, period, custom]);
   const maxDaily = summary ? Math.max(1, ...summary.daily.map((d) => d.tokens)) : 1;
-  const supportsBalance = activeProviderSupportsBalance();
+  // 余额是本机服务商的，看某台主机的用量时不显示
+  const supportsBalance = activeProviderSupportsBalance() && (source === 'all' || source === LOCAL_ENV);
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center"

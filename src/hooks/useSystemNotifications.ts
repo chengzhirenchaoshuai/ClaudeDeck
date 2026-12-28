@@ -4,6 +4,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { bridge } from '../lib/tauri-bridge';
 import { t } from '../lib/i18n';
+import { envLabel } from '../lib/run-env';
 import { APP_NAME } from '../lib/edition';
 import { buildAwaitingNotice, buildFinishedNotice, detectTransitions, type NoticeContent } from '../lib/system-notify';
 
@@ -13,11 +14,12 @@ import { buildAwaitingNotice, buildFinishedNotice, detectTransitions, type Notic
  */
 const FINISH_SETTLE_MS = 1000;
 
-/** 会话在列表里显示的名称；新会话还没有名称时用应用名 */
+/** 会话在列表里显示的名称；新会话还没有名称时用应用名。容器 / 远程主机的会话在前面写明在哪里 */
 function sessionTitle(tabId: string): string {
-  const { sessions, getDisplayName } = useSessionStore.getState();
+  const { sessions, remoteHosts, getDisplayName } = useSessionStore.getState();
   const session = sessions.find((s) => s.id === tabId);
-  return (session && getDisplayName(session).trim()) || APP_NAME;
+  const name = (session && getDisplayName(session).trim()) || APP_NAME;
+  return session?.host ? `[${envLabel(session.host, remoteHosts, t)}] ${name}` : name;
 }
 
 function notify(content: NoticeContent): void {

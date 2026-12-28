@@ -316,6 +316,12 @@ export function NetworkTab() {
 
   return (
     <div className="space-y-6 max-w-[640px]">
+      <Section title={t('net.section.guard')}>
+        <Row title={t('settings.proxyStrict')} hint={t('settings.proxyStrictHint')}>
+          <Toggle on={proxyStrict} onClick={toggleProxyStrict} />
+        </Row>
+      </Section>
+
       <Section title={t('net.section.proxy')}>
         <Row title={t('settings.proxyUrl')} hint={t('settings.proxyUrlHint')}>
           <input
@@ -329,9 +335,6 @@ export function NetworkTab() {
             className="w-56 h-8 px-2 text-[13px] bg-bg-secondary border border-border-subtle
               rounded-lg text-text-primary outline-none focus:border-accent/60"
           />
-        </Row>
-        <Row title={t('settings.proxyStrict')} hint={t('settings.proxyStrictHint')}>
-          <Toggle on={proxyStrict} onClick={toggleProxyStrict} />
         </Row>
       </Section>
 

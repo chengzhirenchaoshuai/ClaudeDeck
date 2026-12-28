@@ -5,7 +5,7 @@ import { useSettingsStore, mapSessionModeToPermissionMode, getContextWindowForMo
 import { useSessionStore } from '../../stores/sessionStore';
 import { RemotePathInput } from '../layout/EnvSwitcher';
 import { useFileStore } from '../../stores/fileStore';
-import { bridge, isRemotePath, onClaudeStream, onClaudeStderr } from '../../lib/tauri-bridge';
+import { bridge, onClaudeStream, onClaudeStderr } from '../../lib/tauri-bridge';
 import { setStreamListener } from '../../lib/stream-listeners';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useT } from '../../lib/i18n';
@@ -14,6 +14,8 @@ import { useProviderStore } from '../../stores/providerStore';
 import { SetupWizard } from '../setup/SetupWizard';
 import { AiAvatar } from '../shared/AiAvatar';
 import { AccountStatus } from '../shared/AccountStatus';
+import { remoteNativePath } from '../../lib/remote';
+import { LOCAL_ENV } from '../../lib/run-env';
 import { APP_NAME } from '../../lib/edition';
 
 /** Start a new draft conversation for the given folder and pre-warm the CLI process */
@@ -138,7 +140,7 @@ export function WelcomeScreen() {
       .map(([path]) => ({
         path,
         name: path.split('/').filter(Boolean).pop() || path,
-        shortPath: path,
+        shortPath: remoteNativePath(path),
       }));
   }, [isRemoteEnv, activeEnv, allSessions]);
 
@@ -176,7 +178,7 @@ export function WelcomeScreen() {
         {t('chat.welcome')}
       </h2>
       <p className="text-sm text-text-muted max-w-sm leading-relaxed mb-3">
-        {t('welcome.subtitle')}
+        {isRemoteEnv ? t('env.remoteWelcome').replace('{env}', activeEnv) : t('welcome.subtitle')}
       </p>
 
       {/* 远程环境用的是远端账号，这里只有本机的登录信息 */}
@@ -188,8 +190,7 @@ export function WelcomeScreen() {
 
       {isRemoteEnv && (
         <div className="w-full max-w-sm mb-8">
-          <p className="text-xs text-text-tertiary mb-2">{t('env.remoteWelcome')}</p>
-          <RemotePathInput hostId={activeEnv} onOpen={startDraftSession} />
+          <RemotePathInput hostId={activeEnv} onOpen={startDraftSession} exclude={remoteRecent.map((p) => p.path)} />
         </div>
       )}
 
@@ -264,6 +265,7 @@ export function LoadingSessionState() {
 export function EmptyReadyState() {
   const t = useT();
   const workingDirectory = useSettingsStore((s) => s.workingDirectory);
+  const isLocal = useSettingsStore((s) => s.activeEnv === LOCAL_ENV);
   return (
     <div className="flex flex-col items-center justify-center h-full text-center">
       {/* App icon — customizable AI avatar */}
@@ -276,10 +278,10 @@ export function EmptyReadyState() {
       </p>
       {workingDirectory && (
         <p className="text-xs text-text-tertiary mt-2 truncate max-w-xs">
-          {workingDirectory}
+          {remoteNativePath(workingDirectory)}
         </p>
       )}
-      {!isRemotePath(workingDirectory) && (
+      {isLocal && (
         <div className="mt-4">
           <AccountStatus />
         </div>

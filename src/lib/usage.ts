@@ -1,3 +1,5 @@
+import { LOCAL_ENV } from './run-env';
+
 /** 后端 get_usage_stats 返回的一行：某个 UTC 小时、某个模型、某个项目的用量合计 */
 export interface UsageRow {
   /** UTC 小时，如 2026-09-21T14 */
@@ -19,6 +21,18 @@ export interface UsageStats {
   sessionCount: number;
   /** 仅远程结果：远程主机读到的就是本机的会话目录（如 ssh 到 localhost） */
   sameAsLocal?: boolean;
+}
+
+/** 某个环境自己的用量；与本机共用会话目录的主机用本机数据（更新更及时）。还没读到时返回 null */
+export function rowsOfEnv(
+  env: string,
+  stats: UsageStats | null,
+  remote: Record<string, { rows: UsageRow[]; sameAsLocal: boolean; fetchedAt: number }>,
+): UsageRow[] | null {
+  if (env === LOCAL_ENV) return stats?.rows ?? null;
+  const host = remote[env];
+  if (!host?.fetchedAt) return null;
+  return host.sameAsLocal ? stats?.rows ?? null : host.rows;
 }
 
 export type UsagePeriod = 'today' | 'week' | 'month' | 'all';
