@@ -18,6 +18,50 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '2.0.1',
+    date: '2026-12-28',
+    highlights: {
+      zh: ['修复没确认就删除主机、MCP 服务器和技能的问题；运行模式切换移到设置，设置和主界面更精简'],
+      en: ['Fixed hosts, MCP servers and skills being deleted before you confirmed; run mode switching moved to Settings, with leaner settings and main window'],
+    },
+    categories: [
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: [
+            '运行模式和主机在「设置 → 会话」顶部切换，点对话区左上角的模式标签可直接打开',
+            '设置只显示对当前运行模式起作用的项，切换后立即生效',
+            '重新调整侧栏、顶栏和欢迎页布局；容器 / 远程主机模式下「添加文件夹」改用弹窗输入路径',
+            '顶栏直接写明未提交和待推送的数量；用不上 gh 时不再显示和提醒',
+          ],
+          en: [
+            'Switch run mode and host at the top of Settings → Session; click the mode label at the top left of the chat to open it',
+            'Settings show only what applies to the current run mode, and switching takes effect immediately',
+            'Reworked sidebar, top bar and welcome page layout; in container / remote host mode, adding a folder now opens a dialog to enter the path',
+            'The top bar spells out uncommitted and unpushed counts; gh is no longer shown or flagged when it is not needed',
+          ],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            '删除主机、MCP 服务器、技能时，没等确认就已经删除',
+            '远程项目文件夹改名后，同一个会话可能在列表里出现两次',
+            '远程会话文件已不存在时，打开一直转圈、删除报错',
+            '刚删掉的远程会话又被刷新放回列表',
+          ],
+          en: [
+            'Hosts, MCP servers and skills were deleted before you confirmed',
+            'After renaming a remote project folder, the same session could be listed twice',
+            'When a remote session file no longer existed, opening it loaded forever and deleting it failed',
+            'A remote session you had just deleted could reappear after a refresh',
+          ],
+        },
+      },
+    ],
+  },
+  {
     version: '2.0.0',
     date: '2026-12-28',
     highlights: {

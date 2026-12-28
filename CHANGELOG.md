@@ -3,7 +3,7 @@
 本项目为自用版本，基于 [TOKENICODE DeepSeek Alpha](https://github.com/mistydew/tokenicode-deepseek-alpha) v1.0.8 继续独立维护。
 1.0.0 之前的历史见上游 [TOKENICODE](https://github.com/yiliqi78/TOKENICODE)。
 
-## [未发布]
+## [2.0.1] - 2026-12-28
 
 ### 调整
 - 运行模式和主机的切换从侧栏移到「设置 → 会话」顶部，点对话区左上角的模式标签可直接打开。侧栏只在其他环境有会话等确认、正在运行或有未读，或当前主机已被删除时显示一行提示，点提示可直接切换过去
