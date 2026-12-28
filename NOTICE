@@ -32,9 +32,11 @@ This self-use build:
   Modifications in this build include:
     - Session list follows the Claude CLI projects directory (CLAUDE_CONFIG_DIR aware),
       grouped by project, with live sync of changes made by the CLI
-    - Remote connections over SSH (remote Windows hosts) with a local/remote mode switch
+    - Run modes (native / container / remote host) isolated from each other: remote
+      Windows and Linux hosts over SSH, local containers over SSH or `docker exec`
     - Model, thinking-effort and permission-mode options updated to match current Claude Code
     - Model-aware context window and auto-compact threshold
-    - Taskbar overlay badge for finished sessions, minimize-to-taskbar on close
-    - In-app updater disabled
+    - Taskbar overlay badge for finished sessions, minimize-to-tray on close
+    - Proxy and firewall checks that block direct connections when no proxy is available
+    - In-app updater pointed at this repository's releases
 
