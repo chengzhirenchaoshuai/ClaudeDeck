@@ -16,6 +16,15 @@ describe('explainRemoteError', () => {
     expect(explainRemoteError('远端命令 30 秒内没有完成')).toBeNull();
   });
 
+  // 报错文本为 docker 客户端 / 引擎的固定英文
+  it('docker 直连的错误', () => {
+    expect(explainRemoteError('Error response from daemon: No such container: gc')).toBe('remote.err.dockerNoContainer');
+    expect(explainRemoteError('Error response from daemon: container 3f2a is not running')).toBe('remote.err.dockerNotRunning');
+    expect(explainRemoteError('unable to find user abc: no matching entries in passwd file')).toBe('remote.err.dockerNoUser');
+    expect(explainRemoteError('Cannot connect to the Docker daemon at npipe:////./pipe/docker_engine. Is the docker daemon running?'))
+      .toBe('remote.err.dockerDaemon');
+  });
+
   it('远端缺命令', () => {
     expect(explainRemoteError('bash: line 1: pwsh: command not found')).toBe('remote.err.pwshMissing');
     expect(explainRemoteError('sh: 1: pwsh: not found')).toBe('remote.err.pwshMissing');

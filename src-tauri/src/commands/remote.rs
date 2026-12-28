@@ -1,5 +1,7 @@
 //! 远程连接：通过系统自带的 ssh，在远端 Windows 或 Linux 主机上运行 claude。
 //!
+//! 容器主机还可以改用 docker 直连（`transport` 为 `docker`），运行同一套命令，见 `remote_docker`。
+//!
 //! 约定：
 //! - 远程项目用 URI 表示：`ssh://<主机别名>/<远端路径>`，例如 `ssh://win-pc/C:/Users/me/proj`、
 //!   `ssh://goldcage/workspace/code/proj`。这样前端的 cwd、会话分组等逻辑无需感知远程，只需在后端识别该前缀。
@@ -26,6 +28,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
+use super::remote_docker;
 use crate::errors::err_detail;
 
 pub const REMOTE_SCHEME: &str = "ssh://";
@@ -37,7 +40,7 @@ pub const REMOTE_SCHEME: &str = "ssh://";
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHost {
     pub id: String,
-    /// ssh 目标：~/.ssh/config 中的 Host 别名，或 user@host
+    /// ssh 目标：~/.ssh/config 中的 Host 别名，或 user@host。docker 直连时可以为空
     pub destination: String,
     pub port: Option<u16>,
     pub identity_file: Option<String>,
@@ -56,6 +59,18 @@ pub struct RemoteHost {
     /// 目录映射：本机目录挂进了远端（如容器的 bind mount），见 `remote_mount`
     #[serde(default)]
     pub mounts: Option<Vec<PathMount>>,
+    /// 连接方式：`"ssh"` 或 `"docker"`（见 `remote_docker`）。旧配置没有这个字段，按 ssh 处理
+    #[serde(default)]
+    pub transport: Option<String>,
+    /// docker 直连的容器名。用名字不用 ID，重建容器后仍然有效
+    #[serde(default)]
+    pub container: Option<String>,
+    /// docker 直连时在容器里使用的用户，必填
+    #[serde(default)]
+    pub container_user: Option<String>,
+    /// docker.exe 的完整路径，不填时自动查找
+    #[serde(default)]
+    pub docker_path: Option<String>,
 }
 
 /// 一条目录映射。两边都用正斜杠、不带末尾斜杠，保存时规范化
@@ -86,6 +101,20 @@ pub enum NetworkMode {
 impl RemoteHost {
     pub fn is_linux(&self) -> bool {
         self.platform.as_deref() == Some("linux")
+    }
+
+    pub fn is_docker(&self) -> bool {
+        self.transport.as_deref() == Some("docker")
+    }
+
+    /// 连接程序（ssh / docker）启动失败时的错误码
+    pub fn spawn_error(&self) -> String {
+        if self.is_docker() { err_code!("docker_spawn") } else { err_code!("ssh_spawn") }
+    }
+
+    /// 传文件的程序（scp / docker）启动失败时的错误码
+    fn transfer_spawn_error(&self) -> String {
+        if self.is_docker() { err_code!("docker_spawn") } else { err_code!("scp_spawn") }
     }
 
     pub fn network_mode(&self) -> NetworkMode {
@@ -184,6 +213,9 @@ fn validate_host(host: &RemoteHost) -> Result<(), String> {
         return Err(err_code!("host_name_reserved"));
     }
     let dest = host.destination.trim();
+    if host.is_docker() && dest.is_empty() {
+        return Ok(());
+    }
     // 以 - 开头会被 ssh 当作选项（如 -oProxyCommand=...），必须拒绝
     if dest.is_empty() || dest.starts_with('-') || dest.chars().any(|c| c.is_whitespace()) {
         return Err(err_code!("destination_invalid"));
@@ -223,6 +255,16 @@ pub fn ssh_command(host: &RemoteHost) -> Command {
     }
     cmd.arg(host.destination.trim());
     cmd.creation_flags(0x08000000);
+    cmd
+}
+
+/// 在远端执行 `remote_cmd` 的命令，按主机的连接方式走 ssh 或 docker
+pub fn exec_command(host: &RemoteHost, remote_cmd: &str) -> Command {
+    if host.is_docker() {
+        return remote_docker::exec_command(host, remote_cmd);
+    }
+    let mut cmd = ssh_command(host);
+    cmd.arg(remote_cmd);
     cmd
 }
 
@@ -657,15 +699,14 @@ pub async fn run_remote(
     remote_cmd: &str,
     timeout: Duration,
 ) -> Result<(String, String, i32), String> {
-    let mut cmd = ssh_command(host);
-    cmd.arg(remote_cmd)
-        .stdin(Stdio::null())
+    let mut cmd = exec_command(host, remote_cmd);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let child = cmd
         .spawn()
-        .map_err(|e| err_detail(err_code!("ssh_spawn"), e))?;
+        .map_err(|e| err_detail(host.spawn_error(), e))?;
     // ssh 自己有 ConnectTimeout，连不上会由 ssh 报错；走到这里是连上了但远端命令没在时限内结束。
     // 返回错误码而不是中文，前端 tauri-bridge 按界面语言翻译（见 backend-error.ts）
     let output = tokio::time::timeout(timeout, child.wait_with_output())
@@ -1723,17 +1764,22 @@ fn check_remote_file_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 用 scp 把远端文件下载到本机路径的命令（边下边写文件，可按本地文件大小算进度）。
+/// 用 scp（docker 直连时用 docker cp）把远端文件下载到本机路径的命令（边下边写文件，可按本地文件大小算进度）。
 /// 远端路径用正斜杠，Windows OpenSSH 的 sftp 服务端可直接识别，空格、中文无需加引号。
-pub fn scp_download_command(uri: &str, local: &std::path::Path) -> Result<Command, String> {
+/// 同时返回这个程序启动失败时用的错误码。
+pub fn download_command(uri: &str, local: &std::path::Path) -> Result<(Command, String), String> {
     let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     check_remote_file_path(&path)?;
     let host = find_host(&host_id)?;
+    if host.is_docker() {
+        let cmd = remote_docker::download_command(&host, &native_path(&path), local);
+        return Ok((cmd, host.transfer_spawn_error()));
+    }
     let mut cmd = scp_command(&host);
     // Linux 路径要补回开头的 `/`，否则 scp 按相对用户主目录的路径去找
     cmd.arg(format!("{}:{}", host.destination.trim(), native_path(&path).replace('\\', "/")))
         .arg(local);
-    Ok(cmd)
+    Ok((cmd, host.transfer_spawn_error()))
 }
 
 /// 每次 ssh 查询携带的路径总长上限（UTF-8 字节）。脚本经 -EncodedCommand 传给远端，
@@ -1907,12 +1953,12 @@ pub async fn upload_remote_temp_file(
         None => prepare_remote_tmp_dir(&host, cwd_uri, &path).await?,
     };
     let remote_path = join_remote(&host, &tmp_dir, &safe_name);
-    match scp_upload(&host, local_path, &remote_path).await {
+    match upload_file(&host, local_path, &remote_path).await {
         Err(_) if cached.is_some() => {
             remote_tmp_dirs().lock().unwrap().remove(cwd_uri);
             let tmp_dir = prepare_remote_tmp_dir(&host, cwd_uri, &path).await?;
             let remote_path = join_remote(&host, &tmp_dir, &safe_name);
-            scp_upload(&host, local_path, &remote_path).await?;
+            upload_file(&host, local_path, &remote_path).await?;
             Ok(remote_path)
         }
         result => result.map(|_| remote_path),
@@ -1969,22 +2015,23 @@ async fn prepare_remote_tmp_dir(host: &RemoteHost, cwd_uri: &str, path: &str) ->
     }
 }
 
-/// 用 scp 把本机文件传到远端绝对路径（Windows 格式）
-async fn scp_upload(host: &RemoteHost, local_path: &std::path::Path, remote_path: &str) -> Result<(), String> {
-    // scp 的远端路径用正斜杠（F:/a/b.png），Windows OpenSSH 的 sftp 服务端可直接识别，空格、中文无需加引号
-    let target = format!("{}:{}", host.destination.trim(), remote_path.replace('\\', "/"));
-    let output = tokio::time::timeout(
-        UPLOAD_TIMEOUT,
-        scp_command(host)
-            .arg(local_path)
-            .arg(&target)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| err_code!("upload_timeout", UPLOAD_TIMEOUT.as_secs()))?
-    .map_err(|e| err_detail(err_code!("scp_spawn"), e))?;
+/// 把本机文件传到远端绝对路径：ssh 主机用 scp，docker 直连时经 docker exec 写入
+async fn upload_file(host: &RemoteHost, local_path: &std::path::Path, remote_path: &str) -> Result<(), String> {
+    let mut cmd = if host.is_docker() {
+        remote_docker::upload_command(host, local_path, remote_path)
+            .map_err(|e| err_detail(err_code!("upload_error"), e))?
+    } else {
+        // scp 的远端路径用正斜杠（F:/a/b.png），Windows OpenSSH 的 sftp 服务端可直接识别，空格、中文无需加引号
+        let mut cmd = scp_command(host);
+        cmd.arg(local_path)
+            .arg(format!("{}:{}", host.destination.trim(), remote_path.replace('\\', "/")))
+            .stdin(Stdio::null());
+        cmd
+    };
+    let output = tokio::time::timeout(UPLOAD_TIMEOUT, cmd.kill_on_drop(true).output())
+        .await
+        .map_err(|_| err_code!("upload_timeout", UPLOAD_TIMEOUT.as_secs()))?
+        .map_err(|e| err_detail(host.transfer_spawn_error(), e))?;
     if output.status.success() {
         return Ok(());
     }
@@ -2190,7 +2237,6 @@ fn normalize_mounts(mounts: Vec<PathMount>, linux: bool) -> Result<Vec<PathMount
 /// 前端没传平台时保留原来的识别结果，否则编辑一次主机就会把它清掉。
 #[tauri::command]
 pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
-    validate_host(&host)?;
     if let Some(p) = host.platform.as_deref() {
         if p != "windows" && p != "linux" {
             return Err(err_detail(err_code!("unknown_platform"), p));
@@ -2209,6 +2255,21 @@ pub async fn save_remote_host(mut host: RemoteHost) -> Result<(), String> {
     host.proxy_url = host.proxy_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     host.identity_file = host.identity_file.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
     let mut hosts = load_hosts()?;
+    if host.transport.is_none() {
+        // 前端没传连接方式时保留原来的，连同 docker 的几项设置
+        if let Some(existing) = hosts.iter().find(|h| h.id == host.id) {
+            host.transport = existing.transport.clone();
+            host.container = existing.container.clone();
+            host.container_user = existing.container_user.clone();
+            host.docker_path = existing.docker_path.clone();
+        }
+    }
+    match host.transport.as_deref() {
+        None | Some("ssh") => {}
+        Some("docker") => remote_docker::normalize_host(&mut host)?,
+        Some(other) => return Err(err_detail(err_code!("unknown_transport"), other)),
+    }
+    validate_host(&host)?;
     if let Some(mounts) = host.mounts.take() {
         // 远端路径按平台校验：平台没传时用已保存的识别结果
         let linux = host.platform.as_deref().or_else(|| {
@@ -2379,14 +2440,30 @@ fn set_host_platform(id: &str, platform: &str) -> Result<(), String> {
 /// 测试连接：验证 ssh 可达、认证通过，识别远端平台（结果写回主机配置），确认 claude 可用。
 /// Linux 远端另外检查 pwsh：没有它会话照样能用，只是会话列表等辅助功能不可用，不算失败。
 ///
+/// docker 直连的主机先确认容器在运行，平台固定为 Linux。
+///
 /// 只返回结构化结果，界面文案由前端按语言生成：失败时 errorKind 为 `ssh`（ssh 自身出错）、
+/// `docker`（docker 连不上、容器没运行或用户不存在）、
 /// `macos`（远端是 macOS，不支持）或 `exit`（远端命令失败，exitCode 为退出码），
 /// message 是远端原始的 stderr（可能为空）。
 #[tauri::command]
 pub async fn test_remote_connection(id: String) -> Result<Value, String> {
     let mut host = find_host(&id)?;
+    let docker_error = |message: String| {
+        Ok(json!({ "ok": false, "claudeVersion": "", "errorKind": "docker", "message": message }))
+    };
+    if host.is_docker() {
+        if let Err(e) = remote_docker::check_running(&host).await {
+            return docker_error(e);
+        }
+    }
     // uname 跟远端 shell 无关：Windows 上的 cmd、PowerShell 都会报找不到命令
     let (uname_out, uname_err, uname_code) = run_remote(&host, "uname -s", Duration::from_secs(30)).await?;
+    // 容器在运行却连 uname 都执行不了：多半是用户不存在。不能像 ssh 那样当成 Windows
+    if host.is_docker() && (uname_code != 0 || uname_out.trim() != "Linux") {
+        let detail = if uname_err.trim().is_empty() { uname_out.trim() } else { uname_err.trim() };
+        return docker_error(err_detail(err_code!("docker_failed"), detail));
+    }
     // 255 是 ssh 自己的错误（连不上、认证失败），不是远端命令的退出码
     if uname_code == 255 {
         return Ok(json!({
@@ -2515,6 +2592,9 @@ fn vscode_remote_path(remote_path: &str) -> String {
 /// 构造 `code --folder-uri` 用的 URI。VS Code 的 ssh-remote 授权部分只能写 ssh 目标，
 /// 带不了端口和私钥参数：配置了非默认端口或私钥时，要求改用 ~/.ssh/config 里的 Host 别名。
 fn vscode_remote_uri(host: &RemoteHost, remote_path: &str) -> Result<String, String> {
+    if host.is_docker() {
+        return Err(err_code!("vscode_docker"));
+    }
     let custom_port = host.port.is_some_and(|p| p != 22);
     let custom_identity = host.identity_file.as_deref().is_some_and(|f| !f.trim().is_empty());
     if custom_port || custom_identity {
@@ -2547,12 +2627,21 @@ pub async fn open_remote_in_vscode(uri: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 远程终端的 ssh 参数：-t 分配 pty，登录后用 PowerShell 进入目标目录并保持交互。
+/// 远程终端里先执行的命令（Linux）：进入目标目录，换成用户自己的登录 shell（不用 pwsh）。
+/// 路径编码后传，不用处理引号和中文
+fn posix_terminal_command(remote_path: &str) -> String {
+    encode_sh(&format!("cd {} || exit 1\nexec \"${{SHELL:-sh}}\" -l\n", sh_quote(&native_path(remote_path))))
+}
+
+/// 远程终端的参数（docker 直连时是 docker 的参数，否则是 ssh 的）：-t 分配 pty，登录后用 PowerShell 进入目标目录并保持交互。
 /// 不加 BatchMode：终端里可以正常询问密码或确认主机指纹。
 fn remote_terminal_args(host: &RemoteHost, remote_path: &str) -> Result<Vec<String>, String> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     if remote_path.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
         return Err(err_code!("bad_path"));
+    }
+    if host.is_docker() {
+        return Ok(remote_docker::exec_args(host, "-it", &posix_terminal_command(remote_path)));
     }
     let mut args = vec!["-t".to_string()];
     if let Some(port) = host.port {
@@ -2565,9 +2654,7 @@ fn remote_terminal_args(host: &RemoteHost, remote_path: &str) -> Result<Vec<Stri
     }
     args.push(host.destination.trim().to_string());
     if host.is_linux() {
-        // Linux 用户更习惯 bash 等自己的登录 shell，不用 pwsh。路径编码后传，不用处理引号和中文
-        let script = format!("cd {} || exit 1\nexec \"${{SHELL:-sh}}\" -l\n", sh_quote(&native_path(remote_path)));
-        args.push(encode_sh(&script));
+        args.push(posix_terminal_command(remote_path));
         return Ok(args);
     }
     let script = format!("Set-Location -LiteralPath {}", ps_quote(&native_path(remote_path)));
@@ -2577,7 +2664,7 @@ fn remote_terminal_args(host: &RemoteHost, remote_path: &str) -> Result<Vec<Stri
     Ok(args)
 }
 
-/// 打开一个 ssh 到远端并已进入指定目录的终端窗口。优先 Windows Terminal，没有时用新控制台窗口。
+/// 打开一个连到远端并已进入指定目录的终端窗口。优先 Windows Terminal，没有时用新控制台窗口。
 #[tauri::command]
 pub async fn open_remote_terminal(uri: String) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -2585,17 +2672,22 @@ pub async fn open_remote_terminal(uri: String) -> Result<(), String> {
     let host = find_host(&host_id)?;
     validate_host(&host)?;
     let args = remote_terminal_args(&host, &remote_path)?;
+    let program = if host.is_docker() {
+        remote_docker::docker_program(host.docker_path.as_deref())
+    } else {
+        std::path::PathBuf::from("ssh")
+    };
     let wt = std::process::Command::new("wt")
-        .arg("ssh")
+        .arg(&program)
         .args(&args)
         .creation_flags(0x08000000)
         .spawn();
     if wt.is_err() {
-        std::process::Command::new("ssh")
+        std::process::Command::new(&program)
             .args(&args)
             .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
             .spawn()
-            .map_err(|e| err_detail(err_code!("ssh_spawn"), e))?;
+            .map_err(|e| err_detail(host.spawn_error(), e))?;
     }
     Ok(())
 }
@@ -3005,6 +3097,32 @@ mod tests {
         // 空白的密钥路径不传 -i
         let blank = RemoteHost { identity_file: Some("  ".into()), ..host("h", "win-pc") };
         assert!(!args_of(&ssh_command(&blank)).contains(&"-i".to_string()));
+    }
+
+    #[test]
+    fn exec_command_follows_transport() {
+        let ssh = args_of(&exec_command(&host("h", "win-pc"), "uname -s"));
+        assert_eq!(ssh[ssh.len() - 2..], ["win-pc", "uname -s"]);
+        // 从 ssh 切到 docker 的主机保留了 destination，但不能再走 ssh
+        let docker = RemoteHost {
+            transport: Some("docker".into()),
+            container: Some("goldcage".into()),
+            container_user: Some("abc".into()),
+            ..host("gc", "goldcage-ssh")
+        };
+        let args = args_of(&exec_command(&docker, "uname -s"));
+        assert_eq!(args[0], "exec");
+        assert!(!args.contains(&"goldcage-ssh".to_string()));
+        assert_eq!(vscode_remote_uri(&docker, "/a").unwrap_err(), "ERR:vscode_docker");
+        assert_eq!(remote_terminal_args(&docker, "/a").unwrap()[..2], ["exec", "-it"]);
+    }
+
+    #[test]
+    fn docker_host_may_omit_destination() {
+        let docker = RemoteHost { transport: Some("docker".into()), ..host("gc", "") };
+        assert!(validate_host(&docker).is_ok());
+        assert!(validate_host(&host("gc", "")).is_err());
+        assert!(validate_host(&RemoteHost { transport: Some("docker".into()), ..host("gc", "-oX") }).is_err());
     }
 
     #[test]

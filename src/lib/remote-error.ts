@@ -4,6 +4,10 @@
  */
 
 export type RemoteErrorKey =
+  | 'remote.err.dockerDaemon'
+  | 'remote.err.dockerNoContainer'
+  | 'remote.err.dockerNotRunning'
+  | 'remote.err.dockerNoUser'
   | 'remote.err.passphrase'
   | 'remote.err.publickey'
   | 'remote.err.hostKeyChanged'
@@ -16,8 +20,12 @@ export type RemoteErrorKey =
   | 'remote.err.claudeMissing'
   | 'remote.err.cdFailed';
 
-/** 按顺序匹配，先匹配 ssh 自身的错误，再匹配远端命令的错误 */
+/** 按顺序匹配，先匹配 docker、ssh 自身的错误，再匹配远端命令的错误 */
 const RULES: [RegExp, RemoteErrorKey][] = [
+  [/No such container/i, 'remote.err.dockerNoContainer'],
+  [/container \S+ is (not running|paused)/i, 'remote.err.dockerNotRunning'],
+  [/unable to find user/i, 'remote.err.dockerNoUser'],
+  [/docker daemon|docker API|error during connect|pipe\/docker/i, 'remote.err.dockerDaemon'],
   [/passphrase/i, 'remote.err.passphrase'],
   [/REMOTE HOST IDENTIFICATION HAS CHANGED/i, 'remote.err.hostKeyChanged'],
   [/Host key verification failed|No .* host key is known/i, 'remote.err.hostKeyUnknown'],

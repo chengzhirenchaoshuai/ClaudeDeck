@@ -3,7 +3,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { bridge } from '../../lib/tauri-bridge';
 import { getHomeDirOnce } from '../../lib/home-dir';
 import type {
-  RemoteHost, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform, NetGuardStatus, PathMount,
+  RemoteHost, RemoteTransport, RemoteTestResult, RemoteConfig, RemoteNetwork, RemotePlatform, NetGuardStatus, PathMount,
 } from '../../lib/tauri-bridge';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -20,6 +20,7 @@ import { RemoteErrorText } from './RemoteErrorText';
 import { buildTestSteps } from './remote-test-steps';
 import { SshEffectiveHint } from './SshEffectiveHint';
 import { EgressCheck } from './EgressCheck';
+import { DockerFields } from './DockerFields';
 import { MountsEditor } from './MountsEditor';
 import type { StepLevel, TestStep } from './remote-test-steps';
 
@@ -34,6 +35,11 @@ const EMPTY_FORM = {
   port: '',
   identityFile: '',
   kind: 'remote' as HostKind,
+  /** 只有容器能选 docker，见 usesDocker */
+  transport: 'ssh' as RemoteTransport,
+  container: '',
+  containerUser: '',
+  dockerPath: '',
   /** 空串表示交给测试连接自动识别 */
   platform: '' as RemotePlatform | '',
   network: 'auto' as RemoteNetwork,
@@ -41,6 +47,8 @@ const EMPTY_FORM = {
   /** 目录映射，每行一条：本机目录 ↔ 远端目录 */
   mounts: [] as PathMount[],
 };
+
+const usesDocker = (form: typeof EMPTY_FORM) => form.kind === 'container' && form.transport === 'docker';
 
 const NETWORKS: RemoteNetwork[] = ['auto', 'transparent', 'fixed'];
 
@@ -136,6 +144,11 @@ export function RemoteTab() {
         port,
         identityFile: form.identityFile.trim() || null,
         kind: form.kind,
+        transport: usesDocker(form) ? 'docker' : 'ssh',
+        // 两种连接方式的设置都保存，来回切换不用重填
+        container: form.container.trim() || null,
+        containerUser: form.containerUser.trim() || null,
+        dockerPath: form.dockerPath.trim() || null,
         // 选“自动识别”时不传，后端保留测试连接识别出的结果
         platform: form.platform || null,
         network: form.network,
@@ -170,6 +183,10 @@ export function RemoteTab() {
       port: host.port ? String(host.port) : '',
       identityFile: host.identityFile ?? '',
       kind: host.kind ?? 'remote',
+      transport: host.transport ?? 'ssh',
+      container: host.container ?? '',
+      containerUser: host.containerUser ?? '',
+      dockerPath: host.dockerPath ?? '',
       platform: host.platform ?? '',
       network: host.network ?? 'auto',
       proxyUrl: host.proxyUrl ?? '',
@@ -342,6 +359,21 @@ export function RemoteTab() {
               <option value="remote">{t('env.mode.remote')}</option>
             </select>
           </label>
+          {form.kind === 'container' && (
+            <label className="block text-xs text-text-secondary">
+              {t('remote.transport')}
+              <select className={`${INPUT_CLS} mt-1`} value={form.transport}
+                onChange={(e) => setForm({ ...form, transport: e.target.value as RemoteTransport })}>
+                <option value="ssh">{t('remote.transport.ssh')}</option>
+                <option value="docker">{t('remote.transport.docker')}</option>
+              </select>
+            </label>
+          )}
+          {usesDocker(form) ? (
+            <DockerFields value={form} inputCls={INPUT_CLS} btnCls={BTN_CLS}
+              // 读容器列表是异步的，用函数式更新，不覆盖期间的其他输入
+              onChange={(patch) => setForm((prev) => prev && { ...prev, ...patch })} />
+          ) : (<>
           <label className="block text-xs text-text-secondary">
             {t('remote.dest')}
             <span className="ml-2 text-text-tertiary">{t('remote.destHint')}</span>
@@ -369,8 +401,9 @@ export function RemoteTab() {
               </div>
             </label>
           </div>
+          </>)}
           <div className="grid grid-cols-2 gap-2">
-            <label className="block text-xs text-text-secondary">
+            {!usesDocker(form) && <label className="block text-xs text-text-secondary">
               {t('remote.platform')}
               <select className={`${INPUT_CLS} mt-1`} value={form.platform}
                 onChange={(e) => setForm({ ...form, platform: e.target.value as RemotePlatform | '' })}>
@@ -378,7 +411,7 @@ export function RemoteTab() {
                 <option value="windows">{t('remote.platform.windows')}</option>
                 <option value="linux">{t('remote.platform.linux')}</option>
               </select>
-            </label>
+            </label>}
             <label className="block text-xs text-text-secondary">
               {t('remote.network')}
               <select className={`${INPUT_CLS} mt-1`} value={form.network}
@@ -399,7 +432,7 @@ export function RemoteTab() {
           <MountsEditor
             mounts={form.mounts}
             // 平台选了“自动识别”时按已识别的结果给示例
-            linux={(form.platform || hosts.find((h) => h.id === editingId)?.platform) === 'linux'}
+            linux={usesDocker(form) || (form.platform || hosts.find((h) => h.id === editingId)?.platform) === 'linux'}
             onChange={(mounts) => setForm({ ...form, mounts })}
           />
           {formError &&('key' in formError
@@ -442,27 +475,29 @@ export function RemoteTab() {
         const config = configs[host.id];
         return (
           <div key={host.id} className="p-3 rounded-lg border border-border-subtle space-y-2">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="space-y-2">
+              <div className="break-words leading-6">
                 <span className="text-[13px] font-medium text-text-primary">{host.id}</span>
                 <span className="ml-2 text-xs text-text-tertiary">
-                  {host.destination}{host.port ? `:${host.port}` : ''}
+                  {host.transport === 'docker'
+                    ? `docker · ${host.containerUser}@${host.container}`
+                    : `${host.destination}${host.port ? `:${host.port}` : ''}`}
                 </span>
-                <span className="ml-2 px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
+                <span className="ml-2 inline-block whitespace-nowrap px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
                   {t(`env.mode.${runModeOf(host.id, hosts)}`)}
                 </span>
                 {host.platform && (
-                  <span className="ml-2 px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
+                  <span className="ml-2 inline-block whitespace-nowrap px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
                     {t(`remote.platform.${host.platform}`)}
                   </span>
                 )}
                 {host.network && host.network !== 'auto' && (
-                  <span className="ml-1 px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
+                  <span className="ml-1 inline-block whitespace-nowrap px-1.5 py-0.5 rounded bg-bg-secondary text-[11px] text-text-muted">
                     {t(`remote.network.${host.network}`)}
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
                 <button className={BTN_CLS} disabled={testing === host.id} onClick={() => handleTest(host.id)}>
                   {testing === host.id ? t('remote.testing') : t('remote.test')}
                 </button>
@@ -474,7 +509,7 @@ export function RemoteTab() {
               </div>
             </div>
 
-            {result && <TestSteps steps={buildTestSteps(result, netResults[host.id], t)} />}
+            {result && <TestSteps steps={buildTestSteps(result, netResults[host.id], t, host.transport === 'docker')} />}
             {/* 出口 IP 默认不查：有可用的路（透明代理或代理可用）时给个按钮，点了才查 */}
             {(() => {
               const net = netResults[host.id];

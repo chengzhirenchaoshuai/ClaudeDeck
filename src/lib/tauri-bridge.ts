@@ -114,6 +114,9 @@ export type RemotePlatform = 'windows' | 'linux';
 /** 远端怎么上网：auto 探测并注入代理 / transparent 不注入任何代理变量 / fixed 用 proxyUrl */
 export type RemoteNetwork = 'auto' | 'transparent' | 'fixed';
 
+/** 怎么连到主机：系统 ssh，或本机 docker 客户端（仅限容器） */
+export type RemoteTransport = 'ssh' | 'docker';
+
 export interface RemoteHost {
   id: string;
   /** ssh 目标：~/.ssh/config 的 Host 别名，或 user@host */
@@ -129,6 +132,21 @@ export interface RemoteHost {
   proxyUrl?: string | null;
   /** 目录映射：本机目录挂进了远端（如容器的 bind mount）。不传时后端保留原值 */
   mounts?: PathMount[] | null;
+  /** 连接方式：docker 时经本机 docker exec 进入容器。不传时后端保留原值（连同下面三项） */
+  transport?: RemoteTransport | null;
+  /** docker 直连的容器名 */
+  container?: string | null;
+  /** docker 直连时在容器里使用的用户 */
+  containerUser?: string | null;
+  /** docker.exe 路径，为空时自动查找 */
+  dockerPath?: string | null;
+}
+
+/** 本机 docker 里的一个容器；state 为 docker 原始状态（running / exited 等） */
+export interface DockerContainer {
+  name: string;
+  image: string;
+  state: string;
 }
 
 /** 一条目录映射：本机目录 ↔ 远端看到的目录（都用正斜杠） */
@@ -153,10 +171,10 @@ export interface RemoteTestResult {
   ok: boolean;
   claudeVersion: string;
   /**
-   * 失败类别：ssh 自身出错 / 远端是 macOS / Windows 远端找不到 powershell /
+   * 失败类别：ssh 自身出错 / docker 连不上、容器没运行或用户不存在 / 远端是 macOS / Windows 远端找不到 powershell /
    * 远端命令失败 / 命令成功但没拿到 claude 版本
    */
-  errorKind?: 'ssh' | 'macos' | 'noPowershell' | 'exit' | 'noVersion' | null;
+  errorKind?: 'ssh' | 'docker' | 'macos' | 'noPowershell' | 'exit' | 'noVersion' | null;
   exitCode?: number;
   /** 失败时远端原始的 stderr，可能为空；成功时为空 */
   message: string;
@@ -564,6 +582,8 @@ export const bridge = {
   listRemoteHosts: () => invoke<RemoteHost[]>('list_remote_hosts'),
   saveRemoteHost: (host: RemoteHost) => invoke<void>('save_remote_host', { host }),
   deleteRemoteHost: (id: string) => invoke<void>('delete_remote_host', { id }),
+  listDockerContainers: (dockerPath: string | null) =>
+    invoke<DockerContainer[]>('list_docker_containers', { dockerPath }),
   listSshConfigHosts: () => invoke<string[]>('list_ssh_config_hosts'),
   /** 新建远程对话前查看远端目录；create 为 true 且不存在时创建 */
   remoteDir: (hostId: string, remotePath: string, create: boolean) =>

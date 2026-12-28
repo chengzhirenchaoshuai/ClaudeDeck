@@ -159,7 +159,7 @@ fn start_pull(uri: &str) -> Result<(u64, Arc<Pull>), String> {
 
 /// 后台用 scp 下载到 local，同时查询远端大小用于显示进度
 fn spawn_pull(id: u64, uri: &str, local: PathBuf, dest: Option<PathBuf>) -> Result<Arc<Pull>, String> {
-    let mut cmd = commands::remote::scp_download_command(uri, &local)?;
+    let (mut cmd, spawn_error) = commands::remote::download_command(uri, &local)?;
 
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
     let pull = Arc::new(Pull {
@@ -191,7 +191,7 @@ fn spawn_pull(id: u64, uri: &str, local: PathBuf, dest: Option<PathBuf>) -> Resu
             .kill_on_drop(true) // 取消时随 future 一起被丢弃，scp 进程随之结束
             .spawn()
         {
-            Err(e) => Err(err_detail(err_code!("scp_spawn"), e)),
+            Err(e) => Err(err_detail(spawn_error, e)),
             Ok(child) => tokio::select! {
                 out = child.wait_with_output() => match out {
                     Ok(o) if o.status.success() => Ok(()),

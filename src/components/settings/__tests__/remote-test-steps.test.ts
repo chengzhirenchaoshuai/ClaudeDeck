@@ -44,6 +44,13 @@ describe('buildTestSteps', () => {
     expect(steps[0]).toMatchObject({ key: 'ssh', level: 'bad', error: 'remote.testSshFailed' });
   });
 
+  it('docker 直连：第一步是检查容器', () => {
+    const failed = buildTestSteps({ ...okLinux, ok: false, errorKind: 'docker', message: 'ERR:container_not_running:exited' }, undefined, t, true);
+    expect(levels(failed).slice(0, 2)).toEqual(['docker:bad', 'platform:skip']);
+    expect(failed[0].error).toBe('ERR:container_not_running:exited');
+    expect(levels(buildTestSteps(okLinux, undefined, t, true))[0]).toBe('docker:ok');
+  });
+
   it('远端是 macOS：平台一步失败', () => {
     const steps = buildTestSteps({ ...okLinux, ok: false, errorKind: 'macos', platform: undefined }, undefined, t);
     expect(levels(steps).slice(0, 3)).toEqual(['ssh:ok', 'platform:bad', 'powershell:skip']);

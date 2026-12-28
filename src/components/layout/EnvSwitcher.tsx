@@ -91,18 +91,18 @@ export function EnvSwitcher() {
 
   return (
     <div className="px-3 mb-3">
-      <div className="flex gap-1 p-1 rounded-xl bg-bg-secondary border border-border-subtle">
+      <div className="flex gap-0.5 p-1 rounded-xl bg-bg-secondary border border-border-subtle">
         {modes.map((m) => (
           <button
             key={m}
             onClick={() => pickMode(m)}
             aria-pressed={m === mode}
             title={t(`env.mode.${m}Hint`)}
-            className={`relative flex-1 min-w-0 flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-xs transition-smooth
+            className={`relative flex-auto min-w-0 flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-xs transition-smooth
               ${m === mode ? `${MODE_STYLE[m].active} font-medium` : 'text-text-muted hover:text-text-primary hover:bg-bg-tertiary'}`}
           >
             <ModeIcon mode={m} />
-            <span className="truncate">{t(`env.mode.${m}`)}</span>
+            <span className="truncate">{t(`env.modeShort.${m}`)}</span>
             {m !== mode && <ActivityDot activity={activityOf(m)} className="absolute top-1 right-1" />}
           </button>
         ))}

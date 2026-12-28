@@ -13,6 +13,7 @@ Claude Code CLI 的桌面图形界面（个人自用版）。
 - **API 服务商**：多服务商配置，内置 Anthropic、DeepSeek、智谱 GLM、Kimi、MiniMax、通义千问、OpenRouter、小米 MiMo 等预设，支持导入导出
 - **本地模型**：对接 Ollama，可列出和拉取本地模型
 - **运行模式**：侧栏顶部切换直装（本机）/ 容器 / 远程主机，会话、工作目录、模型和权限模式各自独立；容器或远程主机连不上时只报错，不会改在本机运行
+- **容器直连**：容器在本机 Docker 上时可以不装 sshd，在设置 → 容器与远程里把连接方式选为 docker，填容器名和容器用户。容器要先启动好；暂不支持用 VS Code 打开
 - **远程主机**：通过系统 ssh 在远程 Windows / Linux 主机（含 Docker 容器）上运行 claude，本机目录挂进了远端时可登记「目录映射」，映射目录里的文件由本机直接读写，侧栏也能直接选本机文件夹，会话里的宿主机路径也能点开（从另一台电脑连接时勾选「目录不在这台电脑上」）
 - **文件**：文件树浏览、变更标记、CodeMirror 编辑器、HTML/网页预览
 - **扩展**：斜杠命令、命令面板（`Ctrl+K`）、Skills 管理与翻译、MCP 服务、插件管理
@@ -62,7 +63,7 @@ gh release create v1.1.1 --verify-tag --title "ClaudeDeck v1.1.1" --notes "..." 
 
 ### 架构说明
 
-- **后端模块**：`src-tauri/src/lib.rs` 只留公共辅助（找 CLI、PATH、配置目录、JSON 截断）、托盘与 `run()`；命令按领域分在 `commands/`：`session_process`（启动会话/stdin/权限/控制请求）、`claude_process`（ProcessManager/StdinManager）、`sessions`（会话列表/搜索/导出/元数据/标题）、`files`、`drag_out`（文件树拖出窗口、远程文件后台拉取）、`providers`、`skills`、`cli_setup`（CLI 安装/更新/登录）、`cli_resolver`（CLI 查找/诊断/固定版本）、`toolchain`（Node/Git 部署）、`network`（代理策略与 HTTP 客户端）、`net_guard`（网络与安全状态检测、经 UAC 重建防火墙规则）、`usage`、`git`、`local_models`、`preview`、`remote`（SSH 远程）、`updater`（应用更新环境）；`protocol.rs` 为 SDK 控制协议类型。
+- **后端模块**：`src-tauri/src/lib.rs` 只留公共辅助（找 CLI、PATH、配置目录、JSON 截断）、托盘与 `run()`；命令按领域分在 `commands/`：`session_process`（启动会话/stdin/权限/控制请求）、`claude_process`（ProcessManager/StdinManager）、`sessions`（会话列表/搜索/导出/元数据/标题）、`files`、`drag_out`（文件树拖出窗口、远程文件后台拉取）、`providers`、`skills`、`cli_setup`（CLI 安装/更新/登录）、`cli_resolver`（CLI 查找/诊断/固定版本）、`toolchain`（Node/Git 部署）、`network`（代理策略与 HTTP 客户端）、`net_guard`（网络与安全状态检测、经 UAC 重建防火墙规则）、`usage`、`git`、`local_models`、`preview`、`remote`（SSH 远程）、`remote_docker`（容器的 docker 直连）、`updater`（应用更新环境）；`protocol.rs` 为 SDK 控制协议类型。
 - **CLI 启动参数**：`--input-format/--output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-mode <mode> --permission-prompt-tool stdio --settings <JSON>`，可选 `--resume` / `--resume-session-at --fork-session` / `--model`。
 - **环境注入**：`CLAUDE_CODE_EFFORT_LEVEL`、`CLAUDE_CODE_MAX_OUTPUT_TOKENS`、`CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING`、`CLAUDE_CODE_AUTO_COMPACT_WINDOW`（≥1M 上下文）、`CLAUDE_CODE_GIT_BASH_PATH`、服务商的 `ANTHROPIC_*` 及自定义变量。
 - **回溯流程**：`useRewind.ts` → 终止进程 → `rewindFiles`（控制协议，失败时另起 CLI）→ 截断消息 → `--resume`。
@@ -82,7 +83,7 @@ gh release create v1.1.1 --verify-tag --title "ClaudeDeck v1.1.1" --notes "..." 
 | 找不到 CLI | `SetupWizard.tsx`、`CliTab.tsx`、`cli_resolver.rs` |
 | 回溯 | `useRewind.ts`、`turns.ts`、`rewind-point.ts`、`RewindPanel.tsx` |
 | 运行模式、环境串了 | `src/lib/run-env.ts`、`src/lib/remote.ts` 的 `switchEnv`、`settingsStore` 的 `setActiveEnv` / `envPrefs`、`session_process.rs` 的 `check_run_env` |
-| 远程 | `remote.rs`、`src/lib/remote.ts`、`RemoteTab.tsx`、`EnvSwitcher.tsx`；目录映射见 `remote_mount.rs`、`src/lib/remote-mount.ts`、`MountsEditor.tsx` |
+| 远程 | `remote.rs`、`remote_docker.rs`（docker 直连，前提可用 `scripts/docker-exec-probe.ps1` 验证）、`src/lib/remote.ts`、`RemoteTab.tsx`、`EnvSwitcher.tsx`；目录映射见 `remote_mount.rs`、`src/lib/remote-mount.ts`、`MountsEditor.tsx` |
 | 用量 | `usageStore.ts`、`rateLimitsStore.ts`、`src/lib/usage.ts` |
 
 ### 图标

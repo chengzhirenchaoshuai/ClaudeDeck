@@ -8,7 +8,7 @@ type T = (key: string) => string;
 export type StepLevel = 'ok' | 'warn' | 'bad' | 'skip' | 'pending';
 
 export interface TestStep {
-  key: 'ssh' | 'platform' | 'powershell' | 'claude' | 'login' | 'network';
+  key: 'ssh' | 'docker' | 'platform' | 'powershell' | 'claude' | 'login' | 'network';
   level: StepLevel;
   /** 结果说明（版本、系统名称等） */
   detail?: string;
@@ -31,27 +31,30 @@ function versionAtLeast(version: string, min: number[]): boolean {
 
 /**
  * result：测试连接的结果；调用本身抛错时为报错字符串。
+ * docker：主机是 docker 直连，第一步显示为检查容器而不是 SSH 连接。
  * net：网络检测结果；undefined 表示还在检测，字符串表示检测失败。
  */
 export function buildTestSteps(
   result: RemoteTestResult | string,
   net: NetGuardStatus | string | undefined,
   t: T,
+  docker = false,
 ): TestStep[] {
+  const connect: TestStep['key'] = docker ? 'docker' : 'ssh';
   const skip = (key: TestStep['key']): TestStep => ({ key, level: 'skip' });
   const rest = (from: TestStep['key'][]): TestStep[] => from.map(skip);
 
-  // 1. SSH 连接与认证
+  // 1. SSH 连接与认证，或容器是否在运行
   if (typeof result === 'string') {
-    return [{ key: 'ssh', level: 'bad', error: result }, ...rest(['platform', 'powershell', 'claude', 'login', 'network'])];
+    return [{ key: connect, level: 'bad', error: result }, ...rest(['platform', 'powershell', 'claude', 'login', 'network'])];
   }
-  if (result.errorKind === 'ssh') {
+  if (result.errorKind === 'ssh' || result.errorKind === 'docker') {
     return [
-      { key: 'ssh', level: 'bad', error: result.message || t('remote.testSshFailed') },
+      { key: connect, level: 'bad', error: result.message || t('remote.testSshFailed') },
       ...rest(['platform', 'powershell', 'claude', 'login', 'network']),
     ];
   }
-  const steps: TestStep[] = [{ key: 'ssh', level: 'ok' }];
+  const steps: TestStep[] = [{ key: connect, level: 'ok' }];
 
   // 2. 识别平台
   if (result.errorKind === 'macos') {

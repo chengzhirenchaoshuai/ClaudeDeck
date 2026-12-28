@@ -31,7 +31,7 @@ pub(crate) async fn start_claude_session(
     stdin_mgr: State<'_, StdinManager>,
     params: StartSessionParams,
 ) -> Result<SessionInfo, String> {
-    // 远程项目（cwd 为 ssh://<主机>/<路径>）：经 ssh 在远端运行 claude，使用远端自己的配置。
+    // 远程项目（cwd 为 ssh://<主机>/<路径>）：经 ssh（或 docker 直连）在远端运行 claude，使用远端自己的配置。
     // 不注入本机 Provider 环境变量与模型映射，也不需要本机的 claude / git-bash。
     let remote_target = check_run_env(&params.cwd, &params.run_env)?;
 
@@ -149,14 +149,13 @@ pub(crate) async fn start_claude_session(
             &remote_args,
             proxy_strict(),
         )?;
-        let mut cmd = commands::remote::ssh_command(&host);
-        cmd.arg(&remote_cmd)
-            .stdin(Stdio::piped())
+        let mut cmd = commands::remote::exec_command(&host, &remote_cmd);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to start ssh (is OpenSSH client installed?): {}", e))?;
+            .map_err(|e| errors::err_detail(host.spawn_error(), e))?;
         (child, format!("ssh:{}", host_id), remote_env.len())
     } else {
         // Resolve claude binary — it may not be on the default PATH
