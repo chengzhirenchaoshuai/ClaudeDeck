@@ -316,6 +316,9 @@ function reuseUnchanged(prev: SessionListItem[], next: SessionListItem[]): Sessi
   return changed ? result : prev;
 }
 
+/** 正在进行的远程列表读取，各记下读取期间被删除的会话 ID：远端可能在删除前就列完了，写回时要去掉 */
+const removedDuringFetch = new Set<Set<string>>();
+
 export const useSessionStore = create<SessionState>()((set, get) => ({
   sessions: [],
   remoteSessions: [],
@@ -357,6 +360,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   removeRemoteSession: (sessionId) => {
+    removedDuringFetch.forEach((removed) => removed.add(sessionId));
     set((state) => ({
       remoteSessions: state.remoteSessions.filter((s) => s.id !== sessionId),
       sessions: state.sessions.filter((s) => !(s.host && s.id === sessionId)),
@@ -395,6 +399,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   fetchRemoteSessions: async () => {
     set({ isRemoteLoading: true });
+    const removed = new Set<string>();
+    removedDuringFetch.add(removed);
     try {
       // 主机列表先写进去，不等后面经 ssh 读会话
       const hosts = await get().loadRemoteHosts();
@@ -405,7 +411,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       // 先把上次没推上去的改名补推，再拉列表：顺序反了的话，待推的名字会被远端的旧值盖回去
       await Promise.all([get().flushPendingRemoteNames(), get().flushPendingRemoteArchives()]);
       const results = await Promise.allSettled(hosts.map((h) => bridge.listRemoteSessions(h.id)));
-      const remoteSessions: SessionListItem[] = [];
+      let remoteSessions: SessionListItem[] = [];
       const remoteErrors: Record<string, string> = {};
       const previous = get().remoteSessions;
       results.forEach((r, i) => {
@@ -416,6 +422,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
           remoteSessions.push(...previous.filter((s) => s.host === hosts[i].id));
         }
       });
+      remoteSessions = remoteSessions.filter((s) => !removed.has(s.id));
+      removedDuringFetch.delete(removed);
       // 用最新的远程会话替换列表中旧的远程部分，本机会话与草稿保持不变；
       // 草稿只保留远端还没有的（已转为真实 ID、远端也已列出的草稿行要去掉，否则出现同 ID 的影子行）
       set((state) => ({
@@ -449,6 +457,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       }
     } catch {
       set({ isRemoteLoading: false });
+    } finally {
+      removedDuringFetch.delete(removed);
     }
   },
 

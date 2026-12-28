@@ -356,25 +356,38 @@ export function ConversationList() {
         setSessionStatus(sessionId, 'completed');
         applyDiskSession(sessionId, sessionPath, { skipIfUnchanged: true }).catch((err) => {
           console.warn('[ClaudeDeck] remote session refresh failed, showing cache:', err);
+          // 主机连不上时输入框已有提示；文件被删则要说明，否则会一直以为在等连接
+          if (!String(err).includes(t('backendErr.session_missing'))) return;
+          addMessage(sessionId, {
+            id: generateMessageId(),
+            role: 'system',
+            type: 'text',
+            content: t('conv.missingShowingCache'),
+            timestamp: Date.now(),
+          });
         });
         return;
       }
     }
 
+    // 加载途中切到了别的会话：撤销上面为显示加载状态设置的“运行中”，否则侧栏会一直转圈
+    const undoLoading = () => {
+      const tab = useChatStore.getState().getTab(sessionId);
+      if (tab?.sessionStatus === 'running' && !liveRunning) setSessionStatus(sessionId, 'idle');
+    };
     try {
       const applied = await applyDiskSession(sessionId, sessionPath);
       if (!applied) {
-        // 加载途中切到了别的会话：撤销上面为显示加载状态设置的“运行中”，否则会一直残留
-        const tab = useChatStore.getState().getTab(sessionId);
-        if (tab?.sessionStatus === 'running' && !liveRunning) {
-          setSessionStatus(sessionId, 'idle');
-        }
+        undoLoading();
         return;
       }
 
       setSessionStatus(sessionId, liveRunning ? 'running' : 'completed');
     } catch (err) {
-      if (useSessionStore.getState().selectedSessionId !== sessionId) return;
+      if (useSessionStore.getState().selectedSessionId !== sessionId) {
+        undoLoading();
+        return;
+      }
       setSessionStatus(sessionId, 'error');
       addMessage(sessionId, {
         id: generateMessageId(),
@@ -413,17 +426,24 @@ export function ConversationList() {
       } else {
         useSessionStore.getState().removeDraft(sessionId);
       }
-      if (selectedId === sessionId) {
+      // 经 ssh 删除要几秒，期间可能又点开了它或切到了别的会话：以现在选中的为准
+      const store = useSessionStore.getState();
+      if (store.selectedSessionId === sessionId) {
         setSelected(null);
         useChatStore.getState().resetTab(sessionId);
       }
       useChatStore.getState().removeTab(sessionId);
+      // 删除时正在加载的话，“运行中”标记没有标签页可撤销了，在这里清掉
+      if (store.runningSessions.has(sessionId)) {
+        store.setSessionRunning(sessionId, false);
+        store.markRead(sessionId);
+      }
       fetchSessions();
     } catch (err) {
       console.error('Failed to delete session:', err);
       showToast(`${t('conv.deleteFailed')}: ${err}`, 'error');
     }
-  }, [selectedId, setSelected, fetchSessions, t]);
+  }, [setSelected, fetchSessions, t]);
 
   // Single delete → confirm dialog
   const handleDeleteSingle = useCallback((session: SessionListItem) => {

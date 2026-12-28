@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { bridge } from '../../lib/tauri-bridge';
 import { getHomeDirOnce } from '../../lib/home-dir';
 import type {
@@ -15,7 +15,9 @@ import { runModeOf, type HostKind } from '../../lib/run-env';
 import { confirmRemoteDir } from '../../lib/remote-dir';
 import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { useT } from '../../lib/i18n';
+import { APP_NAME } from '../../lib/edition';
 import { showToast } from '../shared/Toast';
+import { MODE_STYLE } from '../shared/RunModeBadge';
 import { RemoteErrorText } from './RemoteErrorText';
 import { buildTestSteps } from './remote-test-steps';
 import { SshEffectiveHint } from './SshEffectiveHint';
@@ -112,6 +114,8 @@ export function RemoteTab() {
   const [dirErrors, setDirErrors] = useState<Record<string, string>>({});
   const recentRemotePaths = useSettingsStore((s) => s.recentRemotePaths);
 
+  const activeEnv = useSettingsStore((s) => s.activeEnv);
+
   const remoteErrors = useSessionStore((s) => s.remoteErrors);
   const isRemoteLoading = useSessionStore((s) => s.isRemoteLoading);
   const fetchRemoteSessions = useSessionStore((s) => s.fetchRemoteSessions);
@@ -202,7 +206,7 @@ export function RemoteTab() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm(t('remote.confirmDelete'))) return;
+    if (!(await ask(`${t('remote.confirmDelete')}\n${id}`, { title: APP_NAME, kind: 'warning' }))) return;
     try {
       await bridge.deleteRemoteHost(id);
     } catch (e) {
@@ -467,7 +471,8 @@ export function RemoteTab() {
         <div className="text-xs text-text-tertiary">{t('remote.noHosts')}</div>
       )}
 
-      {hosts.map((host) => {
+      {/* 当前所在的主机排在最前 */}
+      {[...hosts].sort((a, b) => Number(b.id === activeEnv) - Number(a.id === activeEnv)).map((host) => {
         if (editingId === host.id && form) {
           return <div key={host.id}>{renderForm()}</div>;
         }
@@ -478,6 +483,12 @@ export function RemoteTab() {
             <div className="space-y-2">
               <div className="break-words leading-6">
                 <span className="text-[13px] font-medium text-text-primary">{host.id}</span>
+                {host.id === activeEnv && (
+                  <span className={`ml-2 inline-block whitespace-nowrap px-1.5 py-0.5 rounded text-[11px]
+                    ${MODE_STYLE[runModeOf(host.id, hosts)].active}`}>
+                    {t('remote.current')}
+                  </span>
+                )}
                 <span className="ml-2 text-xs text-text-tertiary">
                   {host.transport === 'docker'
                     ? `docker · ${host.containerUser}@${host.container}`

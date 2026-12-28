@@ -27,6 +27,7 @@ export default {
   'conv.mAgo': 'm ago',
   'conv.hAgo': 'h ago',
   'conv.dAgo': 'd ago',
+  'conv.missingShowingCache': 'The session file no longer exists on the host; it may have been deleted elsewhere. What you see above is the cached copy on this computer: you can read it but not continue the conversation.',
   'conv.loadFailed': 'Failed to load task',
   'conv.deleteFailed': 'Failed to delete',
   'conv.delete': 'Delete',

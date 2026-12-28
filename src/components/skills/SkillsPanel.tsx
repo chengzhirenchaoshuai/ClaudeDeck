@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { open } from '@tauri-apps/plugin-dialog';
+import { ask, open } from '@tauri-apps/plugin-dialog';
 import { useSkillStore } from '../../stores/skillStore';
 import { useFileStore } from '../../stores/fileStore';
 import { useCommandStore } from '../../stores/commandStore';
@@ -9,6 +9,7 @@ import { bridge } from '../../lib/tauri-bridge';
 import { LOCAL_ENV } from '../../lib/run-env';
 import { useRunMode } from '../shared/RunModeBadge';
 import { useT } from '../../lib/i18n';
+import { APP_NAME } from '../../lib/edition';
 import type { SkillInfo, SkillTranslation, SkillTranslationConfig } from '../../lib/tauri-bridge';
 
 type TranslationMap = Record<string, { name: string; description: string }>;
@@ -237,7 +238,7 @@ export function SkillsPanel() {
 
   const handleDelete = useCallback(async (skill: SkillInfo) => {
     setContextMenu(null);
-    if (confirm(t('skills.confirmDelete'))) {
+    if (await ask(`${t('skills.confirmDelete')}\n${skill.name}`, { title: APP_NAME, kind: 'warning' })) {
       await deleteSkill(skill);
     }
   }, [deleteSkill, t]);

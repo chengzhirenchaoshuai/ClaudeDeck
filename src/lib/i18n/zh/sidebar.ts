@@ -26,6 +26,7 @@ export default {
   'conv.mAgo': '分钟前',
   'conv.hAgo': '小时前',
   'conv.dAgo': '天前',
+  'conv.missingShowingCache': '会话文件在主机上已不存在，可能已在别处删除。上面显示的是本机留存的缓存，只能查看，不能继续对话。',
   'conv.loadFailed': '加载会话失败',
   'conv.deleteFailed': '删除失败',
   'conv.delete': '删除会话',

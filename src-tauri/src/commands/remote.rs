@@ -1406,6 +1406,24 @@ fn is_same_as_local(machine: &str, projects_dir: &str) -> bool {
     !projects_dir.is_empty() && norm(projects_dir) == norm(&local_dir.to_string_lossy())
 }
 
+/// 按修改时间从新到旧排序，同一个会话 ID 只留一条。
+/// 项目文件夹改名后，旧目录可能是指向新目录的链接，同一个文件会被列出两次：两行看着是两个会话，
+/// 删掉一行，另一行的文件也没了。修改时间相同时留目录名与 cwd 对得上的那条（CLI 按 cwd 找会话文件）。
+fn dedup_sessions(sessions: &mut Vec<Value>) {
+    let encode = |p: &str| {
+        let s: String = p.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        s.trim_matches('-').to_string()
+    };
+    let rank = |s: &Value| {
+        let cwd = s["project"].as_str().and_then(parse_remote_uri).map(|(_, p)| encode(&p));
+        let dir = encode(s["projectDir"].as_str().unwrap_or(""));
+        (s["modifiedAt"].as_u64().unwrap_or(0), cwd.is_some_and(|c| c == dir))
+    };
+    sessions.sort_by_key(|s| std::cmp::Reverse(rank(s)));
+    let mut seen = std::collections::HashSet::new();
+    sessions.retain(|s| seen.insert(s["id"].as_str().unwrap_or("").to_string()));
+}
+
 /// 列出远端主机上的 CLI 会话，返回结构与本机 `list_sessions` 一致，
 /// 其中 project、path 均为 ssh:// URI，另附 host 字段。
 #[tauri::command]
@@ -1452,9 +1470,7 @@ pub async fn list_remote_sessions(host_id: String) -> Result<Vec<Value>, String>
             }))
         })
         .collect();
-    sessions.sort_by(|a, b| {
-        b["modifiedAt"].as_u64().unwrap_or(0).cmp(&a["modifiedAt"].as_u64().unwrap_or(0))
-    });
+    dedup_sessions(&mut sessions);
     // 记下这次成功读到的列表：下次启动时先显示它，主机连不上也能看到会话
     if let Ok(cache) = remote_list_cache_path(&host_id) {
         if let Ok(bytes) = serde_json::to_vec(&sessions) {
@@ -1476,10 +1492,13 @@ pub async fn load_cached_remote_sessions(host_id: String) -> Result<Vec<Value>, 
     };
     let items: Vec<Value> = serde_json::from_slice(&bytes).unwrap_or_default();
     let hidden = crate::load_hidden_sessions();
-    Ok(items
+    let mut sessions: Vec<Value> = items
         .into_iter()
         .filter(|s| s["id"].as_str().is_some_and(|id| crate::is_listable_session(id, &hidden)))
-        .collect())
+        .collect();
+    // 旧版本写的缓存里可能有重复的行
+    dedup_sessions(&mut sessions);
+    Ok(sessions)
 }
 
 /// 从会话列表缓存里去掉一个会话（远端删除成功后调用）
@@ -1619,6 +1638,7 @@ pub async fn load_remote_session(uri: &str) -> Result<Vec<Value>, String> {
     let win_path = native_path(&path).replace('\'', "''");
     let script = format!(
         "$ErrorActionPreference = 'Stop'; \
+         if (-not (Test-Path -LiteralPath '{win_path}')) {{ ConvertTo-Json -Compress -InputObject @{{ mode = 'missing' }}; exit 0 }}; \
          $fi = Get-Item -LiteralPath '{win_path}'; \
          $remoteLen = $fi.Length; \
          $localLen = {local_len}; \
@@ -1649,6 +1669,9 @@ pub async fn load_remote_session(uri: &str) -> Result<Vec<Value>, String> {
     let text = stdout.trim().trim_start_matches('\u{feff}');
     let resp: Value = serde_json::from_str(text).map_err(|e| err_detail(err_code!("parse_failed", "session"), e))?;
     let mode = resp["mode"].as_str().unwrap_or("full");
+    if mode == "missing" {
+        return Err(err_code!("session_missing"));
+    }
 
     if mode != "none" {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -2167,6 +2190,8 @@ pub async fn rewind_remote_files(
 }
 
 /// 删除远端会话：只允许删除 CLI projects 目录内的 .jsonl 文件，和本机 delete_session 的白名单逻辑一致。
+/// 文件已经不在（在别处删过）也算成功，否则列表里的这一行永远删不掉。
+/// 脚本自己 try/catch 把错误写成 JSON，避免看到 CLIXML
 pub async fn delete_remote_session(uri: &str) -> Result<(), String> {
     let (host_id, path) = parse_remote_uri(uri).ok_or_else(|| err_code!("invalid_remote_uri"))?;
     if !path.to_ascii_lowercase().ends_with(".jsonl") {
@@ -2180,27 +2205,38 @@ pub async fn delete_remote_session(uri: &str) -> Result<(), String> {
     // Linux 文件系统区分大小写，比较前缀也要区分；前缀带上分隔符，`projects-x` 这种同名前缀目录不算在内
     let cmp = if host.is_linux() { "Ordinal" } else { "OrdinalIgnoreCase" };
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; \
+        "try {{ \
+         $ErrorActionPreference = 'Stop'; \
+         if (-not (Test-Path -LiteralPath '{native}')) {{ ConvertTo-Json -Compress -InputObject @{{ ok = $true; missing = $true }}; exit 0 }}; \
          $root = if ($env:CLAUDE_CONFIG_DIR) {{ $env:CLAUDE_CONFIG_DIR }} else {{ Join-Path $HOME '.claude' }}; \
          $proj = (Resolve-Path -LiteralPath (Join-Path $root 'projects')).Path.TrimEnd('/', '\\') + [IO.Path]::DirectorySeparatorChar; \
          $target = (Resolve-Path -LiteralPath '{native}').Path; \
          if (-not $target.StartsWith($proj, [System.StringComparison]::{cmp})) {{ throw 'ERR:delete_outside_projects' }}; \
-         Remove-Item -LiteralPath $target -Force",
+         Remove-Item -LiteralPath $target -Force; \
+         ConvertTo-Json -Compress -InputObject @{{ ok = $true; missing = $false }} \
+         }} catch {{ Out-AsciiJson (ConvertTo-Json -Compress -InputObject @{{ ok = $false; error = $_.Exception.Message }}) }}",
         native = native,
         cmp = cmp,
     );
-    let (_, stderr, code) =
+    let (stdout, stderr, code) =
         run_remote(&host, &powershell_command(&host, &script), Duration::from_secs(30)).await?;
-    if code != 0 {
-        return Err(if stderr.trim().is_empty() {
+    let text = stdout.trim().trim_start_matches('\u{feff}');
+    let resp: Value = serde_json::from_str(text).map_err(|_| {
+        if stderr.trim().is_empty() {
             err_code!("delete_session_failed", code)
         } else {
             stderr.trim().to_string()
-        });
+        }
+    })?;
+    if resp["ok"].as_bool() != Some(true) {
+        return Err(resp["error"].as_str().unwrap_or("?").to_string());
     }
-    // 顺带清掉本地的增量缓存镜像，避免残留；缓存文件不存在或删不掉都不影响远端删除已经成功
-    if let Ok(cache_path) = remote_cache_path(uri) {
-        let _ = std::fs::remove_file(&cache_path);
+    // 顺带清掉本地的增量缓存镜像，缓存文件不存在或删不掉都不影响远端删除已经成功。
+    // 远端文件早已不在时留着镜像：它可能是这个会话仅剩的一份
+    if resp["missing"].as_bool() != Some(true) {
+        if let Ok(cache_path) = remote_cache_path(uri) {
+            let _ = std::fs::remove_file(&cache_path);
+        }
     }
     remove_from_list_cache(&host_id, uri);
     Ok(())
@@ -3279,6 +3315,25 @@ mod tests {
         // 会话 ID 会拼进远端脚本：非 UUID 字符直接忽略，不会去查主机、更不会连 ssh
         assert!(hide_remote_session("no-such-host".into(), "x'; Remove-Item C:\\ -Recurse; '".into()).await.is_ok());
         assert!(hide_remote_session("no-such-host".into(), String::new()).await.is_ok());
+    }
+
+    #[test]
+    fn dedup_sessions_keeps_one_row_per_id() {
+        let row = |id: &str, dir: &str, ms: u64| {
+            json!({ "id": id, "project": "ssh://h/workspace/code/New", "projectDir": dir, "modifiedAt": ms })
+        };
+        // 旧目录是指向新目录的链接：修改时间相同，留目录名与 cwd 一致的
+        let mut rows = vec![
+            row("a", "-workspace-code-Old", 5),
+            row("a", "-workspace-code-New", 5),
+            row("b", "-workspace-code-New", 9),
+            // 真有两份时留较新的
+            row("c", "-workspace-code-New", 1),
+            row("c", "-workspace-code-Old", 3),
+        ];
+        dedup_sessions(&mut rows);
+        let got: Vec<_> = rows.iter().map(|r| (r["id"].as_str().unwrap(), r["projectDir"].as_str().unwrap())).collect();
+        assert_eq!(got, [("b", "-workspace-code-New"), ("a", "-workspace-code-New"), ("c", "-workspace-code-Old")]);
     }
 
     #[tokio::test]

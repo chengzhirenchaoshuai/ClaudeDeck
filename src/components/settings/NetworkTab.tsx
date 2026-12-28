@@ -3,6 +3,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { bridge, type NetGuardStatus } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
+import { LOCAL_ENV } from '../../lib/run-env';
 import { Row, Section, Toggle } from './GeneralTab';
 import { RemoteErrorText } from './RemoteErrorText';
 import { localizeBackendError } from '../../lib/backend-error';
@@ -133,16 +134,15 @@ function ProgramList({ programs }: { programs: NetGuardStatus['programs'] }) {
 
 /**
  * 一台机器（本机或远程主机）的连接状态。
- * 本机没装 CLI、或当前处于远程环境时，claude 不在本机运行，没有代理是正常情况，只作中性提示。
+ * 本机没装 CLI、只用容器 / 远程主机时，没有代理是正常情况，只作中性提示。
  */
-function StatusSection({ title, load, recheckKey, hostId, inRemoteEnv = false, hasRemoteHosts = false }: {
+function StatusSection({ title, load, recheckKey, hostId, hasRemoteHosts = false }: {
   title: string;
   /** 远程主机编号；本机检测不传 */
   hostId?: string;
   load: () => Promise<NetGuardStatus>;
   /** 变化时自动重新检测 */
   recheckKey: string;
-  inRemoteEnv?: boolean;
   hasRemoteHosts?: boolean;
 }) {
   const t = useT();
@@ -178,7 +178,7 @@ function StatusSection({ title, load, recheckKey, hostId, inRemoteEnv = false, h
   const transparent = remote && status?.network === 'transparent';
   const linux = remote && status?.platform === 'linux';
   const localUnused = !remote && !!status && !status.proxyUrl
-    && (inRemoteEnv || (hasRemoteHosts && !status.programs.some((p) => p.kind === 'cli')));
+    && hasRemoteHosts && !status.programs.some((p) => p.kind === 'cli');
 
   return (
     <section>
@@ -272,13 +272,14 @@ function RemoteStatusSection({ hostId, recheckKey }: { hostId: string; recheckKe
   return (
     <StatusSection
       hostId={hostId}
-      title={t('net.section.remote').replace('{host}', hostId)}
+      title={`${t('net.section.status')} · ${hostId}`}
       load={load}
       recheckKey={recheckKey}
     />
   );
 }
 
+/** 只显示当前环境的连接状态：其他主机在「容器与远程」里测试连接，不在这里逐台连一遍 */
 export function NetworkTab() {
   const t = useT();
   const proxyUrl = useSettingsStore((s) => s.proxyUrl);
@@ -298,21 +299,9 @@ export function NetworkTab() {
     useSessionStore.getState().loadRemoteHosts().catch(() => {});
   }, []);
   const activeEnv = useSettingsStore((st) => st.activeEnv);
-  const isRemote = remoteHosts.some((h) => h.id === activeEnv);
-  // 当前所在的远程主机排在最前
-  const hosts = [...remoteHosts].sort((a, b) => Number(b.id === activeEnv) - Number(a.id === activeEnv));
+  const isLocal = activeEnv === LOCAL_ENV;
   // 修改代理设置后重新检测
   const recheckKey = `${proxyUrl}|${proxyStrict}`;
-  const local = (
-    <StatusSection
-      key="local"
-      title={hosts.length > 0 ? t('net.section.local') : t('net.section.status')}
-      load={bridge.getNetGuardStatus}
-      recheckKey={recheckKey}
-      inRemoteEnv={isRemote}
-      hasRemoteHosts={hosts.length > 0}
-    />
-  );
 
   return (
     <div className="space-y-6 max-w-[640px]">
@@ -322,8 +311,8 @@ export function NetworkTab() {
         </Row>
       </Section>
 
-      <Section title={t('net.section.proxy')}>
-        <Row title={t('settings.proxyUrl')} hint={t('settings.proxyUrlHint')}>
+      <Section title={t(isLocal ? 'net.section.proxy' : 'net.section.appProxy')}>
+        <Row title={t('settings.proxyUrl')} hint={t(isLocal ? 'settings.proxyUrlHint' : 'settings.appProxyUrlHint')}>
           <input
             type="text"
             value={proxyDraft}
@@ -338,10 +327,19 @@ export function NetworkTab() {
         </Row>
       </Section>
 
-      {!isRemote && local}
-      {hosts.map((h) => <RemoteStatusSection key={h.id} hostId={h.id} recheckKey={recheckKey} />)}
-      {isRemote && local}
-      <p className="text-[11px] text-text-tertiary leading-relaxed">{t('net.clashTip')}</p>
+      {isLocal ? (
+        <>
+          <StatusSection
+            title={t('net.section.status')}
+            load={bridge.getNetGuardStatus}
+            recheckKey={recheckKey}
+            hasRemoteHosts={remoteHosts.length > 0}
+          />
+          <p className="text-[11px] text-text-tertiary leading-relaxed">{t('net.clashTip')}</p>
+        </>
+      ) : remoteHosts.some((h) => h.id === activeEnv) && (
+        <RemoteStatusSection key={activeEnv} hostId={activeEnv} recheckKey={recheckKey} />
+      )}
     </div>
   );
 }

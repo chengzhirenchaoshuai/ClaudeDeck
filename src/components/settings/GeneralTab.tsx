@@ -1,6 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { useT } from '../../lib/i18n';
+import { LOCAL_ENV } from '../../lib/run-env';
+import { localMounts } from '../../lib/remote-mount';
 
 /** 分组：小标题 + 带边框的设置行列表 */
 export function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -100,6 +103,10 @@ export function GeneralTab() {
   const toggleMinimizeOnClose = useSettingsStore((s) => s.toggleMinimizeOnClose);
   const ctrlClickOpenExternally = useSettingsStore((s) => s.ctrlClickOpenExternally);
   const toggleCtrlClickOpenExternally = useSettingsStore((s) => s.toggleCtrlClickOpenExternally);
+  // 容器 / 远程主机里的文件要配了目录映射才能用本机程序打开，没配时这个开关不起作用
+  const activeEnv = useSettingsStore((s) => s.activeEnv);
+  const canOpenExternally = useSessionStore((s) => activeEnv === LOCAL_ENV
+    || localMounts(s.remoteHosts.find((h) => h.id === activeEnv)?.mounts).length > 0);
   return (
     <div className="space-y-6 max-w-[640px]">
       <Section title={t('settings.section.chat')}>
@@ -139,9 +146,11 @@ export function GeneralTab() {
         <Row title={t('settings.promptSuggestions')} hint={t('settings.promptSuggestionsHint')}>
           <Toggle on={promptSuggestions} onClick={togglePromptSuggestions} />
         </Row>
-        <Row title={t('settings.ctrlClickOpenExternally')} hint={t('settings.ctrlClickOpenExternallyHint')}>
-          <Toggle on={ctrlClickOpenExternally} onClick={toggleCtrlClickOpenExternally} />
-        </Row>
+        {canOpenExternally && (
+          <Row title={t('settings.ctrlClickOpenExternally')} hint={t('settings.ctrlClickOpenExternallyHint')}>
+            <Toggle on={ctrlClickOpenExternally} onClick={toggleCtrlClickOpenExternally} />
+          </Row>
+        )}
       </Section>
 
       <Section title={t('settings.window')}>

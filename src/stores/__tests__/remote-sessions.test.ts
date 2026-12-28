@@ -172,6 +172,27 @@ describe('fetchRemoteSessions', () => {
     expect(bridge.saveCustomPreviews).toHaveBeenCalledWith({ r1: '远端新名', other: '保留' });
   });
 
+  it('读取期间删除的会话不会被晚回来的结果放回列表，下一次读取不受影响', async () => {
+    vi.spyOn(bridge, 'listRemoteHosts').mockResolvedValue([hostCfg('a')]);
+    const rows = [item('r1', 'C:/r1.jsonl', 'a'), item('r2', 'C:/r2.jsonl', 'a')];
+    let release = () => {};
+    const list = vi.spyOn(bridge, 'listRemoteSessions').mockImplementationOnce(
+      () => new Promise((resolve) => { release = () => resolve(rows); }),
+    );
+
+    const pending = useSessionStore.getState().fetchRemoteSessions();
+    await vi.waitFor(() => expect(list).toHaveBeenCalled());
+    useSessionStore.getState().removeRemoteSession('r1');
+    release();
+    await pending;
+    expect(ids()).toEqual(['r2']);
+
+    // 文件又出现（例如从备份恢复）时照常列出
+    list.mockResolvedValue(rows);
+    await useSessionStore.getState().fetchRemoteSessions();
+    expect(ids()).toEqual(['r1', 'r2']);
+  });
+
   it('列主机失败时不清空现有列表，只结束加载状态', async () => {
     useSessionStore.setState({ sessions: [item('r1', 'C:/r1.jsonl', 'a')] });
     vi.spyOn(bridge, 'listRemoteHosts').mockRejectedValue(new Error('boom'));

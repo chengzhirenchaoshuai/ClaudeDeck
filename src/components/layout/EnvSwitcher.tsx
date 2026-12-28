@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { remoteUri, switchEnv } from '../../lib/remote';
-import { envForMode, LOCAL_ENV, RUN_MODES, runModeOf, type RunMode } from '../../lib/run-env';
-import { envActivities, topActivity, type EnvActivity } from '../../lib/env-activity';
+import { envForMode, envLabel, LOCAL_ENV, RUN_MODES, runModeOf, type RunMode } from '../../lib/run-env';
+import { envActivities, type EnvActivity } from '../../lib/env-activity';
 import { localMounts, localToRemote } from '../../lib/remote-mount';
 import { confirmRemoteDir } from '../../lib/remote-dir';
 import { useT } from '../../lib/i18n';
 import { MODE_STYLE, ModeIcon } from '../shared/RunModeBadge';
+import { Row, Section } from '../settings/GeneralTab';
 import { RemoteErrorText } from '../settings/RemoteErrorText';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 
@@ -19,12 +20,12 @@ const ACTIVITY_DOT: Record<EnvActivity, string> = {
 };
 
 /** 其他环境里有会话在等确认 / 运行中 / 未读时的小圆点 */
-function ActivityDot({ activity, className = '' }: { activity: EnvActivity | undefined; className?: string }) {
+function ActivityDot({ activity }: { activity: EnvActivity | undefined }) {
   const t = useT();
   if (!activity) return null;
   return (
     <span title={t(`env.activity.${activity}`)}
-      className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${ACTIVITY_DOT[activity]} ${className}`} />
+      className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${ACTIVITY_DOT[activity]}`} />
   );
 }
 
@@ -42,116 +43,107 @@ function useEnvActivities(): Record<string, EnvActivity> {
   );
 }
 
-/** 侧栏顶部的运行模式切换：直装 / 容器 / 远程主机，下面一行是当前主机。没有配置主机时不显示 */
-export function EnvSwitcher() {
+/** 当前主机是否已不在配置里（被删）。主机列表还没读到时不算 */
+function useHostMissing(): boolean {
+  const activeEnv = useSettingsStore((s) => s.activeEnv);
+  return useSessionStore((s) =>
+    s.remoteHostsLoaded && activeEnv !== LOCAL_ENV && !s.remoteHosts.some((h) => h.id === activeEnv));
+}
+
+/**
+ * 侧栏顶部的提示，平时不显示：当前主机已被删除，或其他环境里有会话在等确认 / 运行中 / 未读。
+ * 切换运行模式在「设置 → 会话」里（RunModeSection），这里点一下可直接过去处理。
+ */
+export function EnvNotice() {
   const t = useT();
   const hosts = useSessionStore((s) => s.remoteHosts);
-  const hostsLoaded = useSessionStore((s) => s.remoteHostsLoaded);
   const activeEnv = useSettingsStore((s) => s.activeEnv);
+  const openSettings = useSettingsStore((s) => s.openSettings);
+  const missing = useHostMissing();
   const activities = useEnvActivities();
-  const [open, setOpen] = useState(false);
-  const boxRef = useRef<HTMLDivElement>(null);
+  // 当前环境的动态在会话列表里就能看到；已删除的主机切不过去，不提示
+  const others = [LOCAL_ENV, ...hosts.map((h) => h.id)].filter((env) => env !== activeEnv && activities[env]);
+  if (!missing && others.length === 0) return null;
 
-  // 下拉展开时，点击外部或按 Esc 收起
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
+  const rowCls = `w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-left
+    hover:bg-bg-secondary transition-smooth`;
+  return (
+    <div className="px-3 mb-3">
+      {missing && (
+        <button onClick={() => openSettings('session')} title={t('env.openSettings')} className={`${rowCls} text-red-500`}>
+          <span className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-red-500" />
+          <span className="flex-1 min-w-0 truncate">{t('env.hostMissing').replace('{host}', activeEnv)}</span>
+        </button>
+      )}
+      {others.map((env) => {
+        const name = envLabel(env, hosts, t);
+        const text = `${name}: ${t(`env.activity.${activities[env]}`)}`;
+        return (
+          <button key={env} onClick={() => switchEnv(env)} className={`${rowCls} text-text-muted`}
+            title={`${text}\n${t('env.switchTo').replace('{env}', name)}`}>
+            <ActivityDot activity={activities[env]} />
+            <span className="flex-1 min-w-0 truncate">{text}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
-  if (hosts.length === 0 && activeEnv === LOCAL_ENV) return null;
+/** 设置里的运行模式：直装 / 容器 / 远程主机，以及用哪台主机 */
+export function RunModeSection() {
+  const t = useT();
+  const hosts = useSessionStore((s) => s.remoteHosts);
+  const activeEnv = useSettingsStore((s) => s.activeEnv);
+  const openSettings = useSettingsStore((s) => s.openSettings);
+  // 当前主机被删时照实显示，不能显示成本机
+  const missing = useHostMissing();
   const mode = runModeOf(activeEnv, hosts);
   // 只列出有主机的模式；当前模式总是列出（它的主机可能已不在配置里）
   const modes = RUN_MODES.filter((m) => m === mode || envForMode(m, hosts, {}) !== null);
   const siblings = hosts.filter((h) => runModeOf(h.id, hosts) === mode);
-  // 当前主机不在配置里（被删）：照实显示，不能显示成本机
-  const missing = hostsLoaded && mode !== 'native' && !siblings.some((h) => h.id === activeEnv);
-  // 当前环境的动态在会话列表里就能看到，这里只提示其他环境的
-  const activityOf = (m: RunMode) => topActivity(
-    [LOCAL_ENV, ...hosts.map((h) => h.id)]
-      .filter((env) => env !== activeEnv && runModeOf(env, hosts) === m)
-      .map((env) => activities[env]),
-  );
-  const canPick = siblings.some((h) => h.id !== activeEnv);
 
   const pickMode = (m: RunMode) => {
-    setOpen(false);
     if (m === mode) return;
     const env = envForMode(m, hosts, useSettingsStore.getState().envPrefs);
     if (env) switchEnv(env);
   };
 
   return (
-    <div className="px-3 mb-3">
-      <div className="flex gap-0.5 p-1 rounded-xl bg-bg-secondary border border-border-subtle">
-        {modes.map((m) => (
-          <button
-            key={m}
-            onClick={() => pickMode(m)}
-            aria-pressed={m === mode}
-            title={t(`env.mode.${m}Hint`)}
-            className={`relative flex-auto min-w-0 flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-xs transition-smooth
-              ${m === mode ? `${MODE_STYLE[m].active} font-medium` : 'text-text-muted hover:text-text-primary hover:bg-bg-tertiary'}`}
-          >
-            <ModeIcon mode={m} />
-            <span className="truncate">{t(`env.modeShort.${m}`)}</span>
-            {m !== mode && <ActivityDot activity={activityOf(m)} className="absolute top-1 right-1" />}
+    <Section title={t('settings.section.runMode')}>
+      <Row title={t('settings.runMode')} hint={t(`env.mode.${mode}Hint`)}>
+        {modes.length > 1 ? (
+          <div className="flex gap-0.5 p-1 rounded-xl bg-bg-secondary border border-border-subtle">
+            {modes.map((m) => (
+              <button key={m} onClick={() => pickMode(m)} aria-pressed={m === mode} title={t(`env.mode.${m}Hint`)}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs whitespace-nowrap transition-smooth
+                  ${m === mode ? `${MODE_STYLE[m].active} font-medium` : 'text-text-muted hover:text-text-primary hover:bg-bg-tertiary'}`}>
+                <ModeIcon mode={m} />
+                {t(`env.mode.${m}`)}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <button onClick={() => openSettings('remote')} className="text-[12px] text-accent hover:underline">
+            {t('env.addHost')}
           </button>
-        ))}
-      </div>
+        )}
+      </Row>
       {mode !== 'native' && (
-        <div ref={boxRef} className="relative mt-1">
-          <button
-            onClick={() => setOpen((v) => !v)}
-            disabled={!canPick}
-            className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-left
-              enabled:hover:bg-bg-secondary transition-smooth"
-            title={missing ? t('env.hostMissing').replace('{host}', activeEnv) : activeEnv}
+        <Row title={t('settings.runModeHost')}
+          hint={missing && <span className="text-red-500">{t('env.hostMissing').replace('{host}', activeEnv)}</span>}>
+          <select
+            value={activeEnv}
+            onChange={(e) => switchEnv(e.target.value)}
+            className="h-8 max-w-[240px] px-2 rounded-lg bg-bg-secondary border border-border-subtle
+              text-[13px] text-text-primary outline-none focus:border-accent/60"
           >
-            <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${missing ? 'bg-red-500' : MODE_STYLE[mode].dot}`} />
-            <span className={`flex-1 min-w-0 truncate ${missing ? 'text-red-500' : 'text-text-primary'}`}>
-              {missing ? t('env.hostMissing').replace('{host}', activeEnv) : activeEnv}
-            </span>
-            <ActivityDot activity={activityOf(mode)} />
-            {canPick && (
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
-                className={`flex-shrink-0 text-text-tertiary transition-transform ${open ? 'rotate-180' : ''}`}>
-                <path d="M4 6l4 4 4-4" />
-              </svg>
-            )}
-          </button>
-          {open && (
-            <div className="absolute left-0 right-0 top-full mt-1 z-50 p-1 rounded-xl
-              bg-bg-secondary border border-border-subtle shadow-lg max-h-64 overflow-y-auto">
-              {siblings.map((h) => (
-                <button
-                  key={h.id}
-                  onClick={() => { setOpen(false); switchEnv(h.id); }}
-                  className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-left transition-smooth
-                    ${activeEnv === h.id
-                      ? `${MODE_STYLE[mode].active} font-medium`
-                      : 'text-text-muted hover:text-text-primary hover:bg-bg-tertiary'}`}
-                  title={h.id}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${MODE_STYLE[mode].dot}`} />
-                  <span className="flex-1 min-w-0 truncate">{h.id}</span>
-                  {h.id !== activeEnv && <ActivityDot activity={activities[h.id]} />}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+            {!siblings.some((h) => h.id === activeEnv) && <option value={activeEnv} disabled>{activeEnv}</option>}
+            {siblings.map((h) => <option key={h.id} value={h.id}>{h.id}</option>)}
+          </select>
+        </Row>
       )}
-    </div>
+    </Section>
   );
 }
 

@@ -7,7 +7,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { ConversationList } from '../conversations/ConversationList';
 import { useT } from '../../lib/i18n';
 import { useAgentStore } from '../../stores/agentStore';
-import { EnvSwitcher, RemotePathInput } from './EnvSwitcher';
+import { EnvNotice, RemotePathInput } from './EnvSwitcher';
 import { LOCAL_ENV } from '../../lib/remote';
 import { refreshAll } from '../../lib/session-sync';
 import { useAppVersion } from '../../hooks/useAppVersion';
@@ -115,7 +115,7 @@ export function Sidebar() {
         </button>
       </div>
 
-      <EnvSwitcher />
+      <EnvNotice />
 
       {/* New Chat — navigate to WelcomeScreen where user picks a folder */}
       <div className="px-3">

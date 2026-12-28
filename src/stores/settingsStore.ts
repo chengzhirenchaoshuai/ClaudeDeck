@@ -465,7 +465,7 @@ export const useSettingsStore = create<SettingsState>()(
       toggleSettings: () =>
         set((state) => ({
           settingsOpen: !state.settingsOpen,
-          settingsTab: 'general',
+          settingsTab: 'session',
         })),
 
       setSettingsTab: (tab) => set({ settingsTab: tab }),

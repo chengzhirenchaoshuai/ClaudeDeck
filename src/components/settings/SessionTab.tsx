@@ -18,7 +18,7 @@ import { useCurrentSource } from '../../lib/current-source';
 import { displayProviderModelName } from '../../lib/deepseek-models';
 import { cliDefaultTooltip, formatTokens } from '../../lib/model-info';
 import { ModelInfoCard } from '../shared/ModelInfoCard';
-import { RunModeBadge } from '../shared/RunModeBadge';
+import { RunModeSection } from '../layout/EnvSwitcher';
 import { Row, Section, Toggle } from './GeneralTab';
 
 /** 自动压缩阈值的预设（K tokens）；不在其中的值归为“自定义” */
@@ -92,11 +92,12 @@ export function SessionTab() {
 
   return (
     <div className="space-y-6 max-w-[640px]">
+      <RunModeSection />
       {(!isLocal || hasHosts) && (
-        <div className="flex items-center gap-2 text-[12px] text-text-tertiary">
-          <RunModeBadge />
+        <p className="text-[12px] text-text-tertiary leading-relaxed">
           {t('settings.sessionPerEnv')}
-        </div>
+          {!isLocal && <>{' '}{t('settings.remoteOwnConfig')}</>}
+        </p>
       )}
       <Section title={t('settings.section.sessionDefaults')}>
         <Row title={t('settings.permissionMode')} hint={t('settings.permissionModeHint')}>

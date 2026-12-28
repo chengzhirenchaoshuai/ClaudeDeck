@@ -1,7 +1,9 @@
 import { useEffect, useState, useCallback } from 'react';
+import { ask } from '@tauri-apps/plugin-dialog';
 import { useMcpStore } from '../../stores/mcpStore';
 import type { DiscoveredMcpServer, McpServer, McpServerConfig } from '../../stores/mcpStore';
 import { useT } from '../../lib/i18n';
+import { APP_NAME } from '../../lib/edition';
 import { useSettingsStore } from '../../stores/settingsStore';
 
 export function McpTab() {
@@ -30,7 +32,7 @@ export function McpTab() {
   }, [fetchServers, scanInstalledServers]);
 
   const handleDelete = useCallback(async (name: string) => {
-    if (confirm(t('mcp.confirmDelete'))) {
+    if (await ask(`${t('mcp.confirmDelete')}\n${name}`, { title: APP_NAME, kind: 'warning' })) {
       await deleteServer(name);
     }
   }, [deleteServer, t]);
