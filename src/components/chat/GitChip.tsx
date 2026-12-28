@@ -129,6 +129,17 @@ function CommandLine({ command, t }: { command: string; t: (k: string) => string
   );
 }
 
+/** 标签上的数量：窗口够宽时写文字，较窄时缩成符号，避免挤到项目名 */
+function ChipCount({ cls, short, full }: { cls: string; short: string; full: string }) {
+  return (
+    <>
+      <span className="hidden xl:inline opacity-50">·</span>
+      <span className={`hidden xl:inline ${cls}`}>{full}</span>
+      <span className={`xl:hidden ${cls}`}>{short}</span>
+    </>
+  );
+}
+
 export function GitChip() {
   const t = useT();
   const cwd = useSettingsStore((s) => s.workingDirectory) ?? '';
@@ -157,6 +168,12 @@ export function GitChip() {
     ? t('git.gh.tokenInvalid')
     : t(`git.gh.${info.gh_status}`);
 
+  const chipTitle = [
+    `${t('git.branch')}: ${info.branch}`,
+    info.changed_files > 0 && t('git.chipChangesTip').replace('{n}', String(info.changed_files)),
+    !!info.unpushed && t('git.chipUnpushedTip').replace('{n}', String(info.unpushed)),
+  ].filter(Boolean).join('\n');
+
   const toggle = () => {
     if (!open) {
       void refresh();
@@ -171,10 +188,10 @@ export function GitChip() {
       <button
         ref={buttonRef}
         onClick={toggle}
-        className="inline-flex items-center gap-1.5 h-6 px-2 rounded-lg
+        className="inline-flex items-center gap-1.5 h-6 px-2 rounded-lg whitespace-nowrap
           bg-bg-secondary/60 border border-border-subtle text-[10px] text-text-tertiary
           hover:text-text-primary hover:bg-bg-secondary transition-smooth"
-        title={t('git.title')}
+        title={chipTitle}
       >
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"
           strokeWidth="1.6" strokeLinecap="round">
@@ -184,8 +201,14 @@ export function GitChip() {
           <path d="M4.5 5v6M11.5 7c0 2.5-3 3-7 4" />
         </svg>
         <span className="max-w-[140px] truncate">{info.branch}</span>
-        {info.changed_files > 0 && <span className="text-warning">●{info.changed_files}</span>}
-        {!!info.unpushed && <span className="text-accent">↑{info.unpushed}</span>}
+        {info.changed_files > 0 && (
+          <ChipCount cls="text-warning" short={`●${info.changed_files}`}
+            full={t('git.chipChanges').replace('{n}', String(info.changed_files))} />
+        )}
+        {!!info.unpushed && (
+          <ChipCount cls="text-accent" short={`↑${info.unpushed}`}
+            full={t('git.chipUnpushed').replace('{n}', String(info.unpushed))} />
+        )}
         {attention && <span className="w-1.5 h-1.5 rounded-full bg-warning" />}
       </button>
 
