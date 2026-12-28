@@ -3,7 +3,7 @@
 本项目为自用版本，基于 [TOKENICODE DeepSeek Alpha](https://github.com/mistydew/tokenicode-deepseek-alpha) v1.0.8 继续独立维护。
 1.0.0 之前的历史见上游 [TOKENICODE](https://github.com/yiliqi78/TOKENICODE)。
 
-## [未发布]
+## [2.0.0] - 2026-12-28
 
 ### 新增
 - 容器可以用 docker 直连（`docker exec`），不必在容器里运行 sshd。已有的容器主机可在 SSH 和 docker 之间切换，历史会话不变
@@ -23,6 +23,7 @@
 - 当前主机从配置里消失时不再悄悄退回本机，改为标明主机已不存在；在设置里删除当前主机会切回本机并提示
 - 主机名称不能用「local」
 - 侧栏模式按钮用短名称，不再被截断；主机卡片的按钮单独一行
+- 容器和远程主机的用量统计、会话列表读取加快：实测 2.2 GB 会话从近 5 分钟降到约 20 秒
 - 设置存储升到 version 33
 
 ### 修复

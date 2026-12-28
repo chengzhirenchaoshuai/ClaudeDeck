@@ -18,6 +18,69 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '2.0.0',
+    date: '2026-12-28',
+    highlights: {
+      zh: ['新增运行模式：直装、容器、远程主机互相隔离，各记各的设置；容器可以用 docker 直连，不必运行 sshd'],
+      en: ['New run modes: native, container and remote host are isolated from each other and keep their own settings; containers can connect directly through docker, without sshd'],
+    },
+    categories: [
+      {
+        label: { zh: '新增', en: 'Added' },
+        items: {
+          zh: [
+            '侧栏顶部切换直装 / 容器 / 远程主机，工作目录、模型、思考档位、权限模式按环境分开记',
+            '容器可用 docker 直连（docker exec），可与 SSH 来回切换，历史会话不变',
+            '标题栏、窗口标题和输入框写明当前模式和主机，侧栏圆点和系统通知提示其他环境的会话动态',
+            '打开远端目录前先检查是否存在，并列出最近用过的目录',
+          ],
+          en: [
+            'Switch between native, container and remote host at the top of the sidebar; working folder, model, thinking level and permission mode are kept per environment',
+            'Containers can connect directly through docker (docker exec); switch to and from SSH without losing past sessions',
+            'The title bar, window title and input box show the current mode and host; sidebar dots and system notifications show session activity in other environments',
+            'Remote folders are checked before opening, and recently used ones are listed',
+          ],
+        },
+      },
+      {
+        label: { zh: '调整', en: 'Changed' },
+        items: {
+          zh: [
+            '设置分成应用 / 当前环境 / 仅本机 / 主机四组，新增「会话」页',
+            '第一次进入某个环境时不沿用「跳过权限」',
+            '「今日」用量只算当前环境，合计在用量面板选「全部来源」查看',
+            '当前主机从配置里消失时不再悄悄退回本机',
+            '容器和远程主机的用量统计、会话列表读取更快',
+          ],
+          en: [
+            'Settings are grouped into app, current environment, this machine only and hosts, with a new Session page',
+            'Skipping permissions is not carried over when you first enter an environment',
+            'Today\'s usage counts only the current environment; choose "All sources" in the usage panel for the total',
+            'The app no longer silently falls back to this machine when the current host disappears from the configuration',
+            'Usage statistics and session lists load faster for containers and remote hosts',
+          ],
+        },
+      },
+      {
+        label: { zh: '修复', en: 'Fixed' },
+        items: {
+          zh: [
+            '在容器或远程主机里按 Ctrl+Tab 后，界面显示远程、claude 却在本机运行',
+            '「删除项目全部会话」会连带删除其他位置同名项目的会话',
+            '换 API 提供商或切 MCP 开关后，远程会话会多余地重启',
+            '远程会话用不带路径的 /export 时保存位置不对',
+          ],
+          en: [
+            'After Ctrl+Tab in a container or remote host, the UI showed the remote while claude ran on this machine',
+            'Deleting all sessions of a project also deleted sessions of same-named projects elsewhere',
+            'Remote sessions restarted needlessly after changing the API provider or the MCP switch',
+            '/export without a path saved to the wrong place in remote sessions',
+          ],
+        },
+      },
+    ],
+  },
+  {
     version: '1.9.1',
     date: '2026-12-26',
     highlights: {
