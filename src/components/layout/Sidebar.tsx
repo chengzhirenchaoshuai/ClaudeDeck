@@ -7,13 +7,14 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { ConversationList } from '../conversations/ConversationList';
 import { useT } from '../../lib/i18n';
 import { useAgentStore } from '../../stores/agentStore';
-import { EnvNotice, RemotePathInput } from './EnvSwitcher';
+import { EnvNotice, RemoteFolderDialog } from './EnvSwitcher';
 import { LOCAL_ENV } from '../../lib/remote';
 import { refreshAll } from '../../lib/session-sync';
 import { useAppVersion } from '../../hooks/useAppVersion';
 
 export function Sidebar() {
   const [remotePathOpen, setRemotePathOpen] = useState(false);
+  const closeRemotePath = useCallback(() => setRemotePathOpen(false), []);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const activeEnv = useSettingsStore((s) => s.activeEnv);
   const isRemoteEnv = activeEnv !== LOCAL_ENV;
@@ -52,9 +53,9 @@ export function Sidebar() {
   };
 
   const addExistingProject = async () => {
-    // 远程环境下没有本机文件夹选择框，改为展开路径输入
+    // 容器 / 远程主机里的目录用弹窗输入路径
     if (isRemoteEnv) {
-      setRemotePathOpen((open) => !open);
+      setRemotePathOpen(true);
       return;
     }
     const selected = await open({
@@ -83,14 +84,14 @@ export function Sidebar() {
     <div className="flex flex-col h-full pt-1 pb-4">
       {/* Logo area */}
       <div
-        className="flex items-center justify-between mb-6 px-5 cursor-default">
+        className="flex items-center justify-between mb-5 px-4 cursor-default">
         <div className="flex items-center">
           {/* 文字 Logo：CDeck，C 用主题色 */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => toggleUsage('activity')}
               className="rounded-lg focus:outline-none focus:ring-2 focus:ring-accent/40"
-              title={t('usage.tabActivity')}
+              title={appVersion ? `${t('usage.tabActivity')} · v${appVersion}` : t('usage.tabActivity')}
             >
               <img src="/app-icon.png" alt="" className="w-8 h-8" />
             </button>
@@ -98,10 +99,9 @@ export function Sidebar() {
               <span className="text-accent">C</span>Deck
             </span>
             <span className="text-[16px] text-success">♧</span>
-            {appVersion && (
-              <span className="self-end mb-0.5 text-[11px] text-text-tertiary">
-                v{appVersion}{import.meta.env.DEV ? ' Dev' : ''}
-              </span>
+            {/* 版本号在设置底部能看到，这里只标出开发版，避免和正式版混淆 */}
+            {import.meta.env.DEV && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-warning/15 text-warning">Dev</span>
             )}
           </div>
         </div>
@@ -117,8 +117,8 @@ export function Sidebar() {
 
       <EnvNotice />
 
-      {/* New Chat — navigate to WelcomeScreen where user picks a folder */}
       <div className="px-3">
+      <div className="flex items-center gap-2 mb-4">
       {/* New Chat — 只跳转到新建页面，选好文件夹并发送第一条消息时才真正创建 */}
       <button onClick={() => {
         const currentTabId = useSessionStore.getState().selectedSessionId;
@@ -128,9 +128,9 @@ export function Sidebar() {
         }
         useSessionStore.getState().setSelectedSession(null);
       }}
-        className="w-full py-2.5 px-4 rounded-[20px] text-sm font-medium
+        className="flex-1 min-w-0 h-9 px-4 rounded-[20px] text-sm font-medium
           bg-accent hover:bg-accent-hover text-text-inverse
-          hover:shadow-glow transition-smooth mb-2
+          hover:shadow-glow transition-smooth
           flex items-center justify-center gap-2">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
           stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -140,11 +140,12 @@ export function Sidebar() {
       </button>
       <button
         onClick={addExistingProject}
-        className="w-full py-2.5 px-4 rounded-[16px] text-sm font-medium
+        className="flex-shrink-0 w-9 h-9 rounded-[20px]
           border border-border-subtle bg-bg-secondary text-text-primary
           hover:bg-bg-tertiary hover:border-border-default
-          transition-smooth mb-4 flex items-center justify-center gap-2"
+          transition-smooth flex items-center justify-center"
         title={t('sidebar.addProjectTitle')}
+        aria-label={t('sidebar.addProject')}
       >
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
           stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"
@@ -152,15 +153,14 @@ export function Sidebar() {
           <path d="M2.5 4.5h4l1.2 1.5h5.8v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z" />
           <path d="M11 8v3M9.5 9.5h3" />
         </svg>
-        {t('sidebar.addProject')}
       </button>
+      </div>
       {isRemoteEnv && remotePathOpen && (
-        <div className="mb-4">
-          <RemotePathInput
-            hostId={activeEnv}
-            onOpen={(uri) => { startProjectDraft(uri); setRemotePathOpen(false); }}
-          />
-        </div>
+        <RemoteFolderDialog
+          hostId={activeEnv}
+          onOpen={(uri) => { startProjectDraft(uri); setRemotePathOpen(false); }}
+          onClose={closeRemotePath}
+        />
       )}
       </div>
 
@@ -170,21 +170,21 @@ export function Sidebar() {
       </div>
 
       {/* Footer */}
-      <div className="pt-3 mt-3 border-t border-border-subtle px-3">
+      <div className="flex gap-1 pt-2 mt-2 border-t border-border-subtle px-3">
         <button onClick={handleRefresh} disabled={isRefreshing} title={t('sidebar.refreshTitle')}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl
-            text-sm text-text-muted hover:bg-bg-secondary hover:text-text-primary
+          className="flex-1 min-w-0 flex flex-col items-center gap-1 py-2 rounded-xl
+            text-[11px] text-text-muted hover:bg-bg-secondary hover:text-text-primary
             transition-smooth disabled:opacity-50">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
             strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
             className={isRefreshing ? 'animate-spin' : ''}>
             <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" />
           </svg>
-          {isRefreshing ? t('sidebar.refreshing') : t('sidebar.refresh')}
+          {t('sidebar.refresh')}
         </button>
         <button onClick={() => toggleUsage('usage')}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl
-            text-sm text-text-muted hover:bg-bg-secondary hover:text-text-primary
+          className="flex-1 min-w-0 flex flex-col items-center gap-1 py-2 rounded-xl
+            text-[11px] text-text-muted hover:bg-bg-secondary hover:text-text-primary
             transition-smooth">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
             stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
@@ -193,8 +193,8 @@ export function Sidebar() {
           {t('usage.title')}
         </button>
         <button onClick={toggleSettings}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl
-            text-sm text-text-muted hover:bg-bg-secondary hover:text-text-primary
+          className="flex-1 min-w-0 flex flex-col items-center gap-1 py-2 rounded-xl
+            text-[11px] text-text-muted hover:bg-bg-secondary hover:text-text-primary
             transition-smooth">
           <div className="relative">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none"

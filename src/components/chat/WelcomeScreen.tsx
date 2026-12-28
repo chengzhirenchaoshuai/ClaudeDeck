@@ -1,5 +1,5 @@
 // 聊天区的空状态：欢迎页（未选项目，含新建草稿会话并预热 CLI）、加载中、已就绪。
-import { useEffect, useMemo, useCallback, useState } from 'react';
+import { useEffect, useMemo, useCallback } from 'react';
 import { useChatStore } from '../../stores/chatStore';
 import { useSettingsStore, mapSessionModeToPermissionMode, getContextWindowForModel } from '../../stores/settingsStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -16,7 +16,6 @@ import { AiAvatar } from '../shared/AiAvatar';
 import { AccountStatus } from '../shared/AccountStatus';
 import { remoteNativePath } from '../../lib/remote';
 import { LOCAL_ENV } from '../../lib/run-env';
-import { APP_NAME } from '../../lib/edition';
 
 /** Start a new draft conversation for the given folder and pre-warm the CLI process */
 async function startDraftSession(folderPath: string) {
@@ -146,14 +145,6 @@ export function WelcomeScreen() {
 
   useEffect(() => { fetchProjects(); }, []);
 
-  // 当前版本号，显示在页面底部
-  const [appVersion, setAppVersion] = useState('');
-  useEffect(() => {
-    import('@tauri-apps/api/app').then(({ getVersion }) =>
-      getVersion().then(setAppVersion).catch(() => {})
-    );
-  }, []);
-
   const handlePickFolder = useCallback(async () => {
     const selected = await open({
       directory: true,
@@ -170,26 +161,28 @@ export function WelcomeScreen() {
     return <SetupWizard />;
   }
 
+  const projects = (isRemoteEnv ? remoteRecent : recentProjects).slice(0, 6);
+
   return (
-    <div className="relative flex flex-col items-center justify-center h-full text-center">
+    <div className="flex flex-col items-center justify-center min-h-full text-center">
       {/* App icon — customizable AI avatar */}
-      <AiAvatar size="w-20 h-20" rounded="rounded-3xl" className="mb-6 shadow-glow" />
+      <AiAvatar size="w-16 h-16" rounded="rounded-2xl" className="mb-4 shadow-glow" />
       <h2 className="text-xl font-semibold text-accent mb-2">
         {t('chat.welcome')}
       </h2>
-      <p className="text-sm text-text-muted max-w-sm leading-relaxed mb-3">
+      <p className="text-sm text-text-muted max-w-sm leading-relaxed mb-5">
         {isRemoteEnv ? t('env.remoteWelcome').replace('{env}', activeEnv) : t('welcome.subtitle')}
       </p>
 
       {/* 远程环境用的是远端账号，这里只有本机的登录信息 */}
       {!isRemoteEnv && (
-        <div className="mb-6">
+        <div className="mb-5">
           <AccountStatus />
         </div>
       )}
 
       {isRemoteEnv && (
-        <div className="w-full max-w-sm mb-8">
+        <div className="w-full max-w-xl mb-8">
           <RemotePathInput hostId={activeEnv} onOpen={startDraftSession} exclude={remoteRecent.map((p) => p.path)} />
         </div>
       )}
@@ -211,39 +204,33 @@ export function WelcomeScreen() {
       </button>
       )}
 
-      {/* Recent projects */}
-      {(isRemoteEnv ? remoteRecent : recentProjects).length > 0 && (
-        <div className="w-full max-w-sm">
-          <div className="text-[11px] font-medium text-text-tertiary uppercase
-            tracking-wider mb-3">
+      {/* 最近项目：同名文件夹靠路径区分，所以路径直接显示出来 */}
+      {projects.length > 0 && (
+        <div className="w-full max-w-xl text-left">
+          <div className="mb-2 px-1 text-[12px] font-medium text-text-tertiary">
             {t('welcome.recentProjects')}
           </div>
-          <div className="flex flex-wrap justify-center gap-2">
-            {(isRemoteEnv ? remoteRecent : recentProjects).slice(0, 6).map((project) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {projects.map((project) => (
               <button
                 key={project.path}
                 onClick={() => startDraftSession(project.path)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5
-                  rounded-lg border border-border-subtle text-xs
-                  text-text-muted hover:border-accent hover:text-accent
-                  hover:bg-accent/5 transition-smooth"
+                className="flex items-center gap-3 min-w-0 px-3.5 py-3 rounded-xl text-left
+                  border border-border-subtle bg-bg-card
+                  hover:border-accent hover:bg-accent/5 transition-smooth"
                 title={project.shortPath}
               >
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none"
-                  stroke="currentColor" strokeWidth="1.5"
-                  className="flex-shrink-0 text-text-tertiary">
+                <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                  strokeWidth="1.3" strokeLinejoin="round" className="flex-shrink-0 text-accent">
                   <path d="M2 4h4l2 2h6v7H2V4z" />
                 </svg>
-                {project.name}
+                <span className="min-w-0">
+                  <span className="block truncate text-[13px] font-medium text-text-primary">{project.name}</span>
+                  <span className="block truncate text-[11px] text-text-tertiary">{project.shortPath}</span>
+                </span>
               </button>
             ))}
           </div>
-        </div>
-      )}
-
-      {appVersion && (
-        <div className="absolute bottom-4 left-0 right-0 text-[11px] text-text-tertiary">
-          {APP_NAME} v{appVersion}{import.meta.env.DEV ? ' Dev' : ''}
         </div>
       )}
     </div>

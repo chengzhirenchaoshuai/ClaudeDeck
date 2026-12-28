@@ -82,7 +82,6 @@ export default {
   'conv.viewFolder': 'By Folder',
   'conv.viewRecent': 'Recent',
   'sidebar.refresh': 'Refresh',
-  'sidebar.refreshing': 'Refreshing...',
   'sidebar.refreshTitle': 'Refresh: reload the session list and the current conversation',
   'conv.locateInFolder': 'Locate in Folder',
   'conv.openInExplorer': 'Open in Explorer',

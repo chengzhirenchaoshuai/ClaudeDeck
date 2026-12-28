@@ -52,6 +52,8 @@ export interface GitInfo {
   changed_files: number;
   /** 未提交的文件明细，最多 300 条（总数看 changed_files） */
   changed_list: ChangedFile[];
+  /** 未推送的提交数，以上次 fetch / push 时的远程分支为准；没有 origin 或读不到时为 null */
+  unpushed: number | null;
   gh_status: GhAuthStatus;
   gh_error: string | null;
   /** gh 当前活动账号；未登录但留有账号记录时也会有值 */
@@ -60,11 +62,24 @@ export interface GitInfo {
   gh_token_invalid: boolean;
 }
 
-/** gh 登录需要提醒用户处理的情况，返回 i18n 键；一切正常返回 null */
+/**
+ * 是否显示 gh 登录状态：装了 gh、且项目托管在 GitHub 才用得上。
+ * gh 是可选工具，没装不影响提交和 git push，不当成问题提示。
+ */
+export function showsGh(info: GitInfo): boolean {
+  return info.gh_status !== 'not_installed' && /github/i.test(info.remote_url ?? '');
+}
+
+/** 远程地址的简短写法：https://github.com/a/b.git、git@github.com:a/b.git → a/b；认不出时原样返回 */
+export function shortRemote(url: string): string {
+  const m = url.match(/^(?:[a-z+]+:\/\/[^/]+\/|[^/@]+@[^/:]+:)(.+?)(?:\.git)?\/?$/i);
+  return m ? m[1] : url;
+}
+
+/** gh 登录需要提醒用户处理的情况，返回 i18n 键；一切正常或用不上 gh 时返回 null */
 export function ghHintKey(info: GitInfo, isRemote: boolean): string | null {
+  if (!showsGh(info)) return null;
   switch (info.gh_status) {
-    case 'not_installed':
-      return 'git.hint.ghMissing';
     case 'not_authenticated':
       // 留有账号记录却读不到令牌：远程项目经 SSH 登录，读不到远端 Windows 凭据管理器里的令牌
       return isRemote && info.gh_account ? 'git.hint.sshKeyring' : 'git.hint.ghLogin';
@@ -77,5 +92,5 @@ export function ghHintKey(info: GitInfo, isRemote: boolean): string | null {
 
 /** gh 状态是否需要在标签上标出提醒色 */
 export function ghNeedsAttention(info: GitInfo): boolean {
-  return info.gh_status !== 'authenticated' || info.gh_token_invalid;
+  return showsGh(info) && (info.gh_status !== 'authenticated' || info.gh_token_invalid);
 }

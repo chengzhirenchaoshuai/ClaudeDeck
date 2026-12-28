@@ -11,7 +11,6 @@ import { useFileStore } from '../../stores/fileStore';
 import { isLightboxImage, openChatFile } from '../shared/open-chat-file';
 import { mountedLocalPath, remoteNativePath, toSessionFilePath } from '../../lib/remote';
 import { isRemotePath } from '../../lib/tauri-bridge';
-import { warnsOnBypass } from '../../lib/run-env';
 import { RunModeBadge, useRunMode } from '../shared/RunModeBadge';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentPanel } from '../agents/AgentPanel';
@@ -53,10 +52,10 @@ export function ChatPanel() {
   const toggleSecondaryPanel = useSettingsStore((s) => s.toggleSecondaryPanel);
   const agentPanelOpen = useSettingsStore((s) => s.agentPanelOpen);
   const toggleAgentPanel = useSettingsStore((s) => s.toggleAgentPanel);
-  const sessionMode = useSettingsStore((s) => s.sessionMode);
   const workingDirectory = useSettingsStore((s) => s.workingDirectory);
   // 标题栏显示远端自己的路径；有目录映射时，悬停能看到对应的本机目录
   const nativePath = remoteNativePath(workingDirectory);
+  const projectName = nativePath.split(/[\\/]/).filter(Boolean).pop() ?? '';
   useSessionStore((s) => s.remoteHosts); // 映射改了要重新计算
   const localPath = mountedLocalPath(workingDirectory);
   // “缺失”只对当前工作目录有效：切换到别的目录（包括跳过加载的主目录 / 远程项目）时不会沿用旧的标记
@@ -365,6 +364,10 @@ export function ChatPanel() {
     }
   }, [partialThinking]);
 
+  // 本机服务商只对直装有效
+  const providerName = runMode === 'native' && activeProvider ? activeProvider.name || 'Custom' : '';
+  const timelineShown = !showPlanPanel && turns.length > 0 && !timelineHidden;
+
   return (
     <div className="flex flex-col h-full">
       {/* Top Bar — 高度与侧边栏、右侧面板的顶栏对齐 */}
@@ -385,13 +388,21 @@ export function ChatPanel() {
         )}
         <div className="flex flex-col justify-center min-w-0 gap-0.5">
         <div className="flex items-center">
-        {/* Integrated status: 运行模式 + Agent + API route — 与下一行的路径左对齐 */}
-        <div className="relative flex items-center gap-3">
-          <RunModeBadge className="mr-1" />
+        {/* 项目名 + 运行模式 + 服务商 / 模型 + Agent；权限模式在输入框下方，这里不重复 */}
+        <div className="relative flex items-center gap-2 min-w-0">
+          {projectName && (
+            <span className="text-[13px] font-semibold text-text-primary truncate max-w-[220px]">{projectName}</span>
+          )}
+          <RunModeBadge />
+          {(providerName || sessionMeta.model) && (
+            <span className="text-[11px] text-text-muted truncate max-w-[220px]">
+              {[providerName, sessionMeta.model && getModelDisplayName(sessionMeta.model)].filter(Boolean).join(' · ')}
+            </span>
+          )}
           {/* Agent status — clickable dot + label → opens AgentPanel */}
           <button onClick={toggleAgentPanel}
-            className={`flex items-center gap-1.5 -ml-1.5 px-1.5 py-0.5 rounded-lg
-              transition-smooth text-[9px]
+            className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg
+              transition-smooth text-[11px]
               ${agentPanelOpen ? 'bg-accent/10' : 'hover:bg-bg-secondary/50'}`}
             title={t('agents.toggle')}>
             <span className={`w-[6px] h-[6px] rounded-full flex-shrink-0 transition-smooth
@@ -404,28 +415,6 @@ export function ChatPanel() {
               Agent{totalAgentCount > 1 ? ` (${totalAgentCount})` : ''}
             </span>
           </button>
-
-          {/* API route status — dot + label */}
-          <div className="flex items-center gap-1.5 text-[9px]">
-            <span className={`w-[6px] h-[6px] rounded-full flex-shrink-0 transition-smooth
-              ${sessionStatus === 'running'
-                ? 'bg-success shadow-[0_0_6px_var(--color-accent-glow)] animate-pulse-soft'
-                : sessionStatus === 'error'
-                  ? 'bg-error'
-                  : 'bg-text-tertiary/30'}`} />
-            <span className="text-text-tertiary">
-              {/* 本机服务商只对直装有效 */}
-              {runMode === 'native' && activeProvider ? (activeProvider.name || 'Custom') : 'CLI'}
-            </span>
-          </div>
-
-          {/* Current session mode indicator */}
-          <div className={`flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded
-            ${sessionMode === 'bypass' && warnsOnBypass(runMode)
-              ? 'text-warning/80'
-              : 'text-text-tertiary'}`}>
-            <span>{t(`mode.${sessionMode}`)}</span>
-          </div>
 
           {/* Floating agent panel popover — anchored to agent button */}
           {agentPanelOpen && (
@@ -440,15 +429,10 @@ export function ChatPanel() {
           )}
         </div>
 
-        {sessionMeta.model && (
-          <span className="ml-4 text-[11px] font-medium text-text-muted pointer-events-none">
-            {getModelDisplayName(sessionMeta.model)}
-          </span>
-        )}
         </div>
         {/* 项目完整路径，单独一行 */}
         {workingDirectory && (
-          <div className="text-[10px] text-text-tertiary truncate max-w-[560px]"
+          <div className="text-[11px] leading-4 text-text-tertiary truncate max-w-[560px]"
             title={localPath ? `${nativePath}\n${t('chat.localPath').replace('{path}', localPath)}` : nativePath}>
             {nativePath}
           </div>
@@ -484,7 +468,7 @@ export function ChatPanel() {
       <div className="relative flex flex-col flex-1 min-h-0">
       {/* 右侧轮次导航条（lg 及以上显示）悬浮在消息区上方，展开时给消息区留出等宽的右边距，避免挡住文字；收起后不留 */}
       <div ref={scrollRef} onScroll={handleScroll} className={`flex-1 overflow-y-auto px-5 py-6 selectable chat-scroll-container
-        ${!showPlanPanel && turns.length > 0 && !timelineHidden ? 'lg:pr-16' : ''}`}>
+        ${timelineShown ? 'lg:pr-16' : ''}`}>
         {!workingDirectory && messages.length === 0 && !isStreaming ? (
           <WelcomeScreen />
         ) : messages.length === 0 && !isStreaming && sessionStatus === 'running' ? (
@@ -684,7 +668,10 @@ export function ChatPanel() {
       )}
 
       {/* Input — only show when a project folder is selected and exists */}
-      {workingDirectory && !directoryMissing && <InputBar />}
+      {/* 左右留白与消息区一致，输入框和消息对齐 */}
+      {workingDirectory && !directoryMissing && (
+        <div className={`px-1 ${timelineShown ? 'lg:pr-12' : ''}`}><InputBar /></div>
+      )}
       </div>{/* end main chat area */}
 
       {/* Right-side plan panel (resizable) */}

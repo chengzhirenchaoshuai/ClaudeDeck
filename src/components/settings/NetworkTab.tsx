@@ -303,6 +303,20 @@ export function NetworkTab() {
   // 修改代理设置后重新检测
   const recheckKey = `${proxyUrl}|${proxyStrict}`;
 
+  const proxyInput = (
+    <input
+      type="text"
+      value={proxyDraft}
+      placeholder={t('settings.proxyUrlPlaceholder')}
+      onChange={(e) => setProxyDraft(e.target.value)}
+      onBlur={commitProxyDraft}
+      onKeyDown={(e) => { if (e.key === 'Enter') commitProxyDraft(); }}
+      spellCheck={false}
+      className="w-56 h-8 px-2 text-[13px] bg-bg-secondary border border-border-subtle
+        rounded-lg text-text-primary outline-none focus:border-accent/60"
+    />
+  );
+
   return (
     <div className="space-y-6 max-w-[640px]">
       <Section title={t('net.section.guard')}>
@@ -311,21 +325,11 @@ export function NetworkTab() {
         </Row>
       </Section>
 
-      <Section title={t(isLocal ? 'net.section.proxy' : 'net.section.appProxy')}>
-        <Row title={t('settings.proxyUrl')} hint={t(isLocal ? 'settings.proxyUrlHint' : 'settings.appProxyUrlHint')}>
-          <input
-            type="text"
-            value={proxyDraft}
-            placeholder={t('settings.proxyUrlPlaceholder')}
-            onChange={(e) => setProxyDraft(e.target.value)}
-            onBlur={commitProxyDraft}
-            onKeyDown={(e) => { if (e.key === 'Enter') commitProxyDraft(); }}
-            spellCheck={false}
-            className="w-56 h-8 px-2 text-[13px] bg-bg-secondary border border-border-subtle
-              rounded-lg text-text-primary outline-none focus:border-accent/60"
-          />
-        </Row>
-      </Section>
+      {isLocal && (
+        <Section title={t('net.section.proxy')}>
+          <Row title={t('settings.proxyUrl')} hint={t('settings.proxyUrlHint')}>{proxyInput}</Row>
+        </Section>
+      )}
 
       {isLocal ? (
         <>
@@ -339,6 +343,22 @@ export function NetworkTab() {
         </>
       ) : remoteHosts.some((h) => h.id === activeEnv) && (
         <RemoteStatusSection key={activeEnv} hostId={activeEnv} recheckKey={recheckKey} />
+      )}
+      {/* 容器 / 远程主机模式下只有应用自己检查更新时才用到，默认收起 */}
+      {!isLocal && (
+        <details className="group">
+          <summary className="flex items-center gap-1.5 w-fit cursor-pointer list-none text-[12px] font-medium
+            text-text-tertiary hover:text-text-primary transition-smooth">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+              strokeLinecap="round" strokeLinejoin="round" className="transition-transform group-open:rotate-90">
+              <path d="M6 4l4 4-4 4" />
+            </svg>
+            {t('net.section.appProxy')}
+          </summary>
+          <div className="mt-1.5 rounded-xl border border-border-subtle px-4">
+            <Row title={t('settings.proxyUrl')} hint={t('settings.appProxyUrlHint')}>{proxyInput}</Row>
+          </div>
+        </details>
       )}
     </div>
   );

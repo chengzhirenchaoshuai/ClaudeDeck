@@ -271,6 +271,8 @@ export default {
   'remote.mounts.hostPlaceholder': 'Folder on the host machine, e.g. F:\\AI\\mywork',
   'remote.mounts.linkOnly': 'This folder is not on this computer; only use it to resolve links',
   'remote.mounts.linkOnlyHint': 'Check this when connecting from another computer: host paths in the chat are resolved to remote paths and read over SSH; files on this computer are never touched',
+  'remote.mounts.pickFromWindows': 'Choose from a Windows folder…',
+  'remote.mounts.pickHint': 'Pick a local folder that is mounted there; it is converted to the matching remote path',
   'remote.mounts.pickFolder': 'Choose a local folder',
   'remote.mounts.outside': 'The chosen folder is not under any folder mapping of this host',
   'remote.dir.checking': 'Checking…',

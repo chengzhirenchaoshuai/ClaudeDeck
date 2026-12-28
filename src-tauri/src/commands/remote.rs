@@ -2108,7 +2108,7 @@ function GitOut($a) { $x = Run $git "--no-optional-locks $a" 5000; if ($x -and $
 function GitOk($a) { $x = Run $git "--no-optional-locks $a" 5000; [bool]($x -and $x.code -eq 0) }
 $r = [ordered]@{
   isRepo = $false; branch = ''; originHead = ''; hasOriginMain = $false; hasOriginMaster = $false
-  userName = ''; userEmail = ''; remoteUrl = ''; changedFiles = 0; statusOutput = ''
+  userName = ''; userEmail = ''; remoteUrl = ''; changedFiles = 0; statusOutput = ''; unpushed = ''
   ghInstalled = $false; ghTokenCode = $null; ghTokenStderr = ''; ghStatusCode = $null; ghStatusOutput = ''
 }
 if ($git -and (GitOut 'rev-parse --is-inside-work-tree') -eq 'true') {
@@ -2125,6 +2125,7 @@ if ($git -and (GitOut 'rev-parse --is-inside-work-tree') -eq 'true') {
   $s = GitOut '-c core.quotePath=false status --porcelain'
   $r.changedFiles = @($s -split "`n" | Where-Object { $_.Trim() }).Count
   $r.statusOutput = $s
+  $r.unpushed = GitOut 'rev-list --count HEAD --not --remotes'
 }
 if ($gh) {
   $x = Run $gh 'auth token' 5000 -NoStdout

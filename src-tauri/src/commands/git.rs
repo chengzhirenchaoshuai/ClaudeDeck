@@ -84,6 +84,8 @@ struct GitProbe {
     changed_files: u32,
     /// `git status --porcelain` 的原始输出（首行开头的空格可能已被裁掉，见 parse_porcelain）
     status_output: String,
+    /// `git rev-list --count HEAD --not --remotes`：不在任何远程分支上的提交数；还没有提交时为空
+    unpushed: String,
     gh_installed: bool,
     /// `gh auth token` 的退出码，None 表示超时
     gh_token_code: Option<i32>,
@@ -112,6 +114,8 @@ pub(crate) struct GitInfo {
     changed_files: u32,
     /// 未提交的文件明细（最多 CHANGED_LIST_LIMIT 条，总数看 changed_files）
     changed_list: Vec<ChangedFile>,
+    /// 未推送的提交数（以上次 fetch / push 时的远程分支为准）；没有 origin 或读不到时为 None
+    unpushed: Option<u32>,
     /// not_installed / authenticated / not_authenticated / unknown
     gh_status: String,
     gh_error: Option<String>,
@@ -277,6 +281,7 @@ fn build_git_info(p: &GitProbe) -> GitInfo {
         remote_url: non_empty(&p.remote_url).map(|u| strip_url_credentials(&u)),
         changed_files: p.changed_files,
         changed_list: parse_porcelain(&p.status_output),
+        unpushed: non_empty(&p.remote_url).and_then(|_| p.unpushed.trim().parse().ok()),
         gh_status: gh_status.to_string(),
         gh_error,
         gh_account: parse_gh_account(&p.gh_status_output),
@@ -334,7 +339,7 @@ async fn probe_local_git(cwd: &str) -> GitProbe {
     if git(&["rev-parse", "--is-inside-work-tree"]).await.as_deref() == Some("true") {
         p.is_repo = true;
         let origin_head = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-        let (branch, origin_head, has_main, has_master, user_name, user_email, remote_url, status) = tokio::join!(
+        let (branch, origin_head, has_main, has_master, user_name, user_email, remote_url, status, unpushed) = tokio::join!(
             git(&["branch", "--show-current"]),
             origin_head,
             git(&["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"]),
@@ -343,6 +348,7 @@ async fn probe_local_git(cwd: &str) -> GitProbe {
             git(&["config", "--show-scope", "--get", "user.email"]),
             git(&["remote", "get-url", "origin"]),
             git(&["-c", "core.quotePath=false", "status", "--porcelain"]),
+            git(&["rev-list", "--count", "HEAD", "--not", "--remotes"]),
         );
         p.branch = branch.unwrap_or_default();
         p.has_origin_main = has_main.is_some();
@@ -350,6 +356,7 @@ async fn probe_local_git(cwd: &str) -> GitProbe {
         p.user_name = user_name.unwrap_or_default();
         p.user_email = user_email.unwrap_or_default();
         p.remote_url = remote_url.unwrap_or_default();
+        p.unpushed = unpushed.unwrap_or_default();
         let status = status.unwrap_or_default();
         p.changed_files = status.lines().filter(|l| !l.trim().is_empty()).count() as u32;
         p.status_output = status;
@@ -469,6 +476,17 @@ mod tests {
     /// 用远端脚本实测得到的输出构造：gh 留有账号记录但经 SSH 读不到令牌
     fn ssh_probe() -> GitProbe {
         serde_json::from_str(r#"{"isRepo":true,"branch":"main","originHead":"","hasOriginMain":true,"hasOriginMaster":false,"userName":"local\tchengzhiren66","userEmail":"local\tchengzhiren66@gmail.com","remoteUrl":"https://github.com/chengzhirenchaoshuai/ClaudeDeck.git","changedFiles":3,"ghInstalled":true,"ghTokenCode":1,"ghTokenStderr":"no oauth token found for github.com","ghStatusCode":1,"ghStatusOutput":"\ngithub.com\n  X Failed to log in to github.com account chengzhirenchaoshuai (default)\n  - Active account: true\n  - The token in default is invalid.\n"}"#).unwrap()
+    }
+
+    #[test]
+    fn unpushed_count() {
+        let mut p = GitProbe { unpushed: "2".into(), ..Default::default() };
+        // 没有远程仓库时谈不上推送
+        assert_eq!(build_git_info(&p).unpushed, None);
+        p.remote_url = "https://github.com/a/b.git".into();
+        assert_eq!(build_git_info(&p).unpushed, Some(2));
+        p.unpushed = String::new();
+        assert_eq!(build_git_info(&p).unpushed, None);
     }
 
     #[test]

@@ -270,6 +270,8 @@ export default {
   'remote.mounts.hostPlaceholder': '宿主机上的目录，如 F:\\AI\\mywork',
   'remote.mounts.linkOnly': '目录不在这台电脑上，只用于换算链接',
   'remote.mounts.linkOnlyHint': '从另一台电脑连接时勾选：会话里出现的宿主机路径换算成远端路径，经 SSH 读取，不读写这台电脑上的文件',
+  'remote.mounts.pickFromWindows': '从 Windows 文件夹中选择…',
+  'remote.mounts.pickHint': '选择已挂载进去的本机文件夹，会自动换算成对应的远端路径',
   'remote.mounts.pickFolder': '选择本机文件夹',
   'remote.mounts.outside': '选的文件夹不在这台主机的目录映射里',
   'remote.dir.checking': '检查目录…',

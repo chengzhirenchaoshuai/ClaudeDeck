@@ -81,7 +81,6 @@ export default {
   'conv.viewFolder': '按文件夹',
   'conv.viewRecent': '最近活跃',
   'sidebar.refresh': '刷新',
-  'sidebar.refreshing': '刷新中...',
   'sidebar.refreshTitle': '刷新：重新读取会话列表和当前会话的最新内容',
   'conv.locateInFolder': '在文件夹视图中定位',
   'conv.openInExplorer': '在资源管理器中打开',

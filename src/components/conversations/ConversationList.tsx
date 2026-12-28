@@ -752,9 +752,9 @@ export function ConversationList() {
   return (
     <div className="flex flex-col gap-1 px-3">
       {/* Search + Filters */}
-      <div className="px-1 mb-2">
+      <div className="mb-2">
         <div className="flex items-center gap-2">
-          <div className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 rounded-xl
+          <div className="flex-1 min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl
             bg-bg-secondary border border-border-subtle
             focus-within:border-border-focus transition-smooth">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none"
@@ -787,7 +787,7 @@ export function ConversationList() {
       </div>
 
       {/* View mode toggle */}
-      <div className="flex items-center gap-1 px-1 mb-1">
+      <div className="flex items-center gap-1 mb-2">
         <button
           onClick={() => setViewMode('folder')}
           className={`flex-1 py-1 text-[11px] rounded-lg transition-smooth

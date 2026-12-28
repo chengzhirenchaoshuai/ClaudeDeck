@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -154,10 +155,11 @@ const sameUri = (a: string, b: string) => a.replace(/\/+$/, '').toLowerCase() ==
  * 远程环境下输入远端项目目录并打开；onOpen 收到完整的 ssh:// URI。
  * 打开前确认目录存在。下方列出这台主机最近用过的目录，exclude 里的（别处已列出）不重复列。
  */
-export function RemotePathInput({ hostId, onOpen, exclude = [] }: {
+export function RemotePathInput({ hostId, onOpen, exclude = [], autoFocus }: {
   hostId: string;
   onOpen: (uri: string) => void;
   exclude?: string[];
+  autoFocus?: boolean;
 }) {
   const t = useT();
   const [value, setValue] = useState('');
@@ -204,6 +206,7 @@ export function RemotePathInput({ hostId, onOpen, exclude = [] }: {
     <div className="w-full">
     <div className="flex items-center gap-2 w-full">
       <input
+        autoFocus={autoFocus}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void openPath(value); }}
@@ -219,22 +222,15 @@ export function RemotePathInput({ hostId, onOpen, exclude = [] }: {
       >
         {t(checking ? 'remote.dir.checking' : 'env.open')}
       </button>
-      {mounts.length > 0 && (
-        <button
-          onClick={pickLocal}
-          disabled={checking}
-          title={t('remote.mounts.pickFolder')}
-          className="px-2 py-1.5 rounded border border-border-subtle text-xs text-text-muted
-            hover:bg-bg-secondary hover:text-text-primary transition-smooth"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-            strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M2 4.5A1.5 1.5 0 013.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5z" />
-          </svg>
-        </button>
-      )}
     </div>
     {error && <div className="mt-1 text-left"><RemoteErrorText raw={error} className="text-[11px]" /></div>}
+    {/* 目录映射把本机文件夹挂进了远端：可以在 Windows 里选，打开的仍是远端路径 */}
+    {mounts.length > 0 && (
+      <button onClick={pickLocal} disabled={checking} title={t('remote.mounts.pickHint')}
+        className="mt-1.5 block text-[11px] text-accent hover:underline disabled:opacity-50">
+        {t('remote.mounts.pickFromWindows')}
+      </button>
+    )}
     {shownRecent.length > 0 && (
       <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px]">
         <span className="text-text-tertiary">{t('remote.dir.recent')}</span>
@@ -248,5 +244,45 @@ export function RemotePathInput({ hostId, onOpen, exclude = [] }: {
       </div>
     )}
     </div>
+  );
+}
+
+/** 容器 / 远程主机模式下「添加文件夹」的弹窗：侧栏太窄，放不下完整路径 */
+export function RemoteFolderDialog({ hostId, onOpen, onClose }: {
+  hostId: string;
+  onOpen: (uri: string) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const hosts = useSessionStore((s) => s.remoteHosts);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  // 挂到 body：侧栏有 overflow 和毛玻璃，留在里面会被裁掉
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="absolute inset-0 bg-black/30 pointer-events-none" />
+      <div role="dialog" aria-label={t('sidebar.addProject')}
+        className="relative w-[min(90vw,480px)] p-5 rounded-2xl bg-bg-card border border-border-subtle shadow-2xl animate-fade-in">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-[15px] font-semibold text-text-primary">{t('sidebar.addProject')}</h2>
+          <button onClick={onClose} title={t('window.close')} aria-label={t('window.close')}
+            className="-mr-1.5 p-1.5 rounded-lg text-text-tertiary hover:bg-bg-tertiary hover:text-text-primary transition-smooth">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+              strokeWidth="1.5" strokeLinecap="round">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
+        <p className="mt-1 mb-4 text-[12px] text-text-tertiary">
+          {t('env.remoteWelcome').replace('{env}', envLabel(hostId, hosts, t))}
+        </p>
+        <RemotePathInput hostId={hostId} onOpen={onOpen} autoFocus />
+      </div>
+    </div>,
+    document.body,
   );
 }

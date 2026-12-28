@@ -1,4 +1,4 @@
-// 顶部栏的 Git 小标签：当前分支 + 未提交改动数，gh 登录有问题时标出提醒色；点击展开详情，
+// 顶部栏的 Git 小标签：当前分支 + 未提交改动数 + 未推送提交数，gh 登录有问题时标出提醒色；点击展开详情，
 // 详情里的未提交改动可再展开为文件列表。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -8,7 +8,7 @@ import { bridge } from '../../lib/tauri-bridge';
 import { useT } from '../../lib/i18n';
 import { finishedSessionIds } from '../../lib/session-finish';
 import {
-  changeKind, ghHintKey, ghNeedsAttention, splitChangedPath,
+  changeKind, ghHintKey, ghNeedsAttention, shortRemote, showsGh, splitChangedPath,
   type ChangeKind, type ChangedFile, type GitInfo,
 } from '../../lib/git-info';
 
@@ -146,7 +146,13 @@ export function GitChip() {
   const isRemote = cwd.startsWith('ssh://');
   const hintKey = ghHintKey(info, isRemote);
   const attention = ghNeedsAttention(info);
-  const scope = (s: string | null) => (s ? ` · ${t('git.scope').replace('{scope}', s)}` : '');
+  // 署名来自哪一级 git 配置（local / global）平时用不到，悬停时看
+  const scope = (s: string | null) => (s ? `（${t('git.scope').replace('{scope}', s)}）` : '');
+  const authorTitle = [
+    info.user_name && `user.name${scope(info.user_name_scope)}`,
+    info.user_email && `user.email${scope(info.user_email_scope)}`,
+    t('git.commitAsHint'),
+  ].filter(Boolean).join('\n');
   const ghState = info.gh_status === 'authenticated' && info.gh_token_invalid
     ? t('git.gh.tokenInvalid')
     : t(`git.gh.${info.gh_status}`);
@@ -179,6 +185,7 @@ export function GitChip() {
         </svg>
         <span className="max-w-[140px] truncate">{info.branch}</span>
         {info.changed_files > 0 && <span className="text-warning">●{info.changed_files}</span>}
+        {!!info.unpushed && <span className="text-accent">↑{info.unpushed}</span>}
         {attention && <span className="w-1.5 h-1.5 rounded-full bg-warning" />}
       </button>
 
@@ -201,7 +208,7 @@ export function GitChip() {
             </div>
 
             <Row label={t('git.branch')}>{info.branch}</Row>
-            <Row label={t('git.mainBranch')}>{info.main_branch}</Row>
+            {info.main_branch !== info.branch && <Row label={t('git.mainBranch')}>{info.main_branch}</Row>}
             <Row label={t('git.changes')}>
               {info.changed_files > 0 ? (
                 <button
@@ -222,21 +229,26 @@ export function GitChip() {
               // 旧版本后端没有 changed_list 字段时不显示列表
               <ChangedFileList files={info.changed_list ?? []} total={info.changed_files} t={t} />
             )}
-            <Row label={t('git.commitAs')} title={t('git.commitAsHint')}>
+            {info.unpushed != null && (
+              <Row label={t('git.unpushed')} title={t('git.unpushedHint')}>
+                {info.unpushed > 0
+                  ? <span className="text-accent">{t('git.unpushedCount').replace('{n}', String(info.unpushed))}</span>
+                  : t('git.clean')}
+              </Row>
+            )}
+            <Row label={t('git.commitAs')} title={authorTitle}>
               {info.user_name ?? <span className="text-text-tertiary">{t('git.notSet')}</span>}
-              {info.user_name && <span className="text-text-tertiary">{scope(info.user_name_scope)}</span>}
-              {info.user_email && (
-                <div className="text-text-secondary">
-                  {info.user_email}
-                  <span className="text-text-tertiary">{scope(info.user_email_scope)}</span>
-                </div>
-              )}
+              {info.user_email && <span className="ml-1.5 text-text-tertiary">{info.user_email}</span>}
             </Row>
-            <Row label={t('git.ghAccount')} title={t('git.ghAccountHint')}>
-              {info.gh_account && <span>{info.gh_account} · </span>}
-              <span className={attention ? 'text-warning' : 'text-success'}>{ghState}</span>
-            </Row>
-            {info.remote_url && <Row label={t('git.remoteUrl')}>{info.remote_url}</Row>}
+            {info.remote_url && (
+              <Row label={t('git.remoteUrl')} title={info.remote_url}>{shortRemote(info.remote_url)}</Row>
+            )}
+            {showsGh(info) && (
+              <Row label={t('git.ghAccount')} title={t('git.ghAccountHint')}>
+                {info.gh_account && <span>{info.gh_account} · </span>}
+                <span className={attention ? 'text-warning' : 'text-success'}>{ghState}</span>
+              </Row>
+            )}
 
             {hintKey && (
               <div className="mt-2 p-2 rounded-lg bg-warning/10 text-text-secondary">
